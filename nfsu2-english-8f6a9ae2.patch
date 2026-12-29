@@ -1,0 +1,1971 @@
+From 56946a38449a5535060cace0017e3b7ed7bc3929 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 29 Dec 2026 18:11:21 +0700
+Subject: [PATCH] Add SPEED2.EXE 8F6A9AE2 build profile and English launcher
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Y1dDQkizB2PAkx6cq2fFWF
+---
+ CMakeLists.txt                                |   4 +-
+ android/app/build.gradle                      |   9 +-
+ android/app/src/main/cpp/CMakeLists.txt       |  15 +-
+ android/app/src/main/cpp/arm64_guest.h        |   3 +-
+ android/app/src/main/cpp/d3d9_bridge.cpp      |   4 +-
+ android/app/src/main/cpp/game_data.h          |   3 +-
+ android/app/src/main/cpp/gpu_probe.cpp        |  10 +-
+ android/app/src/main/cpp/guest_boot_worker.h  |   4 +-
+ android/app/src/main/cpp/guest_input.inc      |   2 +-
+ android/app/src/main/cpp/guest_network.inc    |  34 +--
+ android/app/src/main/cpp/guest_runtime.cpp    |  17 +-
+ android/app/src/main/cpp/guest_threads.inc    |   2 +-
+ android/app/src/main/cpp/main.cpp             |   4 +-
+ .../com/nfsu2/androidevolved/Diagnostics.java |  40 ++--
+ .../nfsu2/androidevolved/DriverArchive.java   |  16 +-
+ .../nfsu2/androidevolved/GameActivity.java    |  42 ++--
+ .../com/nfsu2/androidevolved/GameMods.java    |  16 +-
+ .../com/nfsu2/androidevolved/GameOptions.java |  30 +--
+ .../com/nfsu2/androidevolved/GpuAdvice.java   |  14 +-
+ .../com/nfsu2/androidevolved/GpuDrivers.java  |  22 +-
+ .../androidevolved/GpuProbeActivity.java      |   6 +-
+ .../nfsu2/androidevolved/GraphicsCache.java   |  22 +-
+ .../androidevolved/LauncherActivity.java      | 220 ++++++++++--------
+ .../androidevolved/RacingControlsView.java    |  42 ++--
+ .../nfsu2/androidevolved/ReleaseUpdates.java  |   6 +-
+ config/hooks-8f6a9ae2.txt                     |  33 +++
+ docs/CUSTOM_BUILD_8F6A9AE2.md                 |  58 +++++
+ scripts/build_custom.sh                       |  42 ++++
+ scripts/merge_seeds.py                        |  14 ++
+ scripts/run_lift.py                           |   7 +
+ src/runtime/nfs_exe_build.h                   |  24 ++
+ src/runtime/widescreen.c                      |  16 +-
+ tests/android_runtime/main.cpp                |   2 +-
+ 33 files changed, 500 insertions(+), 283 deletions(-)
+ create mode 100644 config/hooks-8f6a9ae2.txt
+ create mode 100644 docs/CUSTOM_BUILD_8F6A9AE2.md
+ create mode 100755 scripts/build_custom.sh
+ create mode 100644 scripts/merge_seeds.py
+ create mode 100644 src/runtime/nfs_exe_build.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f547074..2d463d7 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -56,9 +56,11 @@ add_executable(NFSU2-Recompiled
+   $<TARGET_OBJECTS:nfs_gen>)
+ # SPEED2.EXE build the generated code was lifted from (scripts/run_lift.py reads
+ # the same NFSU2_EXE_BUILD environment variable). Empty = the documented build.
+-set(NFSU2_EXE_BUILD "$ENV{NFSU2_EXE_BUILD}" CACHE STRING "SPEED2.EXE build of the lifted code (empty or f4bb0d99)")
++set(NFSU2_EXE_BUILD "$ENV{NFSU2_EXE_BUILD}" CACHE STRING "SPEED2.EXE build of the lifted code (empty, f4bb0d99 or 8f6a9ae2)")
+ if(NFSU2_EXE_BUILD STREQUAL "f4bb0d99")
+   set(EXE_BUILD_DEFS NFSU2_EXE_F4BB0D99)
++elseif(NFSU2_EXE_BUILD STREQUAL "8f6a9ae2")
++  set(EXE_BUILD_DEFS NFSU2_EXE_8F6A9AE2)
+ elseif(NOT NFSU2_EXE_BUILD STREQUAL "")
+   message(FATAL_ERROR "Unknown NFSU2_EXE_BUILD '${NFSU2_EXE_BUILD}': add config/hooks-<build>.txt and its table in src/runtime/widescreen.c")
+ endif()
+diff --git a/android/app/build.gradle b/android/app/build.gradle
+index 274ad5e..3462c03 100644
+--- a/android/app/build.gradle
++++ b/android/app/build.gradle
+@@ -1,4 +1,8 @@
+ plugins { id 'com.android.application' }
++// -PnfsExeBuild=8f6a9ae2 (or env NFSU2_EXE_BUILD): the SPEED2.EXE that src/recomp/gen was lifted from.
++def nfsExeBuild = (project.findProperty('nfsExeBuild') ?: System.getenv('NFSU2_EXE_BUILD') ?: '').toString()
++def nfsExeSha256 = nfsExeBuild == '8f6a9ae2' ? '8f6a9ae2c4cfa01181d2fd755d99c6f4b7103f60273908ea1de1e719dfe2a297' : ''
++
+ android {
+     namespace 'com.nfsu2.androidevolved'
+     compileSdk 35
+@@ -11,7 +15,10 @@ android {
+         versionName '0.14.21'
+         // -PnfsAbi=armeabi-v7a builds the separate 32-bit APK.
+         ndk { abiFilters(project.findProperty('nfsAbi') ?: 'arm64-v8a') }
+-        externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_static' } }
++        externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_static', "-DNFSU2_EXE_BUILD=${nfsExeBuild}" } }
++        resValue 'string', 'exe_sha256', nfsExeSha256
++        // A custom build installs next to the upstream app instead of over it.
++        if (nfsExeSha256) applicationIdSuffix '.custom'
+     }
+     externalNativeBuild { cmake { path file('src/main/cpp/CMakeLists.txt'); version '3.30.5' } }
+     // adrenotools opens its namespace hook libraries by path from nativeLibraryDir.
+diff --git a/android/app/src/main/cpp/CMakeLists.txt b/android/app/src/main/cpp/CMakeLists.txt
+index e78560e..d8f169c 100644
+--- a/android/app/src/main/cpp/CMakeLists.txt
++++ b/android/app/src/main/cpp/CMakeLists.txt
+@@ -96,13 +96,26 @@ target_include_directories(nfsu2_android SYSTEM PRIVATE "${DXVK_SOURCE}/include/
+ target_include_directories(nfsu2_android PRIVATE "${PCRECOMP}/runtime/recomp32" "${PCRECOMP}/runtime/win32hle" "${NFS_ROOT}/src/runtime")
+ # SPEED2.EXE build the generated code was lifted from (scripts/run_lift.py reads
+ # the same NFSU2_EXE_BUILD environment variable). Empty = the documented build.
+-set(NFSU2_EXE_BUILD "$ENV{NFSU2_EXE_BUILD}" CACHE STRING "SPEED2.EXE build of the lifted code (empty or f4bb0d99)")
++set(NFSU2_EXE_BUILD "$ENV{NFSU2_EXE_BUILD}" CACHE STRING "SPEED2.EXE build of the lifted code (empty, f4bb0d99 or 8f6a9ae2)")
+ if(NFSU2_EXE_BUILD STREQUAL "f4bb0d99")
+   set(EXE_BUILD_DEFS NFSU2_EXE_F4BB0D99)
++elseif(NFSU2_EXE_BUILD STREQUAL "8f6a9ae2")
++  set(EXE_BUILD_DEFS NFSU2_EXE_8F6A9AE2)
+ elseif(NOT NFSU2_EXE_BUILD STREQUAL "")
+   message(FATAL_ERROR "Unknown NFSU2_EXE_BUILD '${NFSU2_EXE_BUILD}': add config/hooks-<build>.txt and its table in src/runtime/widescreen.c")
+ endif()
+ target_compile_definitions(nfsu2_android PRIVATE RECOMP_STRICT_ICALL RECOMP_X87_WINDOW ${EXE_BUILD_DEFS})
++if(EXE_BUILD_DEFS)
++    target_compile_definitions(nfs_guest PRIVATE ${EXE_BUILD_DEFS})
++endif()
++# Refuse to mix generated code from one SPEED2.EXE with the profile of another.
++set(LIFT_BUILD "")
++if(EXISTS "${GEN_DIR}/lift_build.txt")
++    file(STRINGS "${GEN_DIR}/lift_build.txt" LIFT_BUILD LIMIT_COUNT 1)
++endif()
++if(NOT "${LIFT_BUILD}" STREQUAL "${NFSU2_EXE_BUILD}")
++    message(FATAL_ERROR "src/recomp/gen was lifted for '${LIFT_BUILD}' but NFSU2_EXE_BUILD is '${NFSU2_EXE_BUILD}': run run_lift.py lift again")
++endif()
+ if(SERVER_GEN_SOURCES)
+     target_compile_definitions(nfsu2_android PRIVATE NFS_SERVER_DLL)
+ endif()
+diff --git a/android/app/src/main/cpp/arm64_guest.h b/android/app/src/main/cpp/arm64_guest.h
+index 2b80d37..7ca4a1b 100644
+--- a/android/app/src/main/cpp/arm64_guest.h
++++ b/android/app/src/main/cpp/arm64_guest.h
+@@ -3,13 +3,14 @@
+ #include <time.h>
+ #define RECOMP_GENERATED_CODE
+ #include "recomp_types.h"
++#include "../../../../../src/runtime/nfs_exe_build.h"
+ // The PC's six-resolution selector cannot describe Android display sizes.
+ // Intercept its entry for direct calls as well as dispatch calls; no x86 patch.
+ extern int nfs_android_resolution(void);
+ #undef RECOMP_ENTER
+ #define RECOMP_ENTER(va) do { \
+     g_cur_func=(va); RECOMP_FLAGS_IN(); \
+-    if((va)==0x005BF610u){ \
++    if((va)==NFS_RES_SELECTOR_VA){ \
+         RECOMP_REGS_OUT(); \
+         if(nfs_android_resolution()){RECOMP_REGS_IN();return;} \
+         RECOMP_REGS_IN(); \
+diff --git a/android/app/src/main/cpp/d3d9_bridge.cpp b/android/app/src/main/cpp/d3d9_bridge.cpp
+index 0876062..f75f19b 100644
+--- a/android/app/src/main/cpp/d3d9_bridge.cpp
++++ b/android/app/src/main/cpp/d3d9_bridge.cpp
+@@ -272,8 +272,8 @@ uint32_t dispatchGuestD3D9(uint32_t token,const uint32_t* args,uint32_t* argumen
+             // here with the reason instead.
+             static unsigned failures=0;failures=FAILED(status)?failures+1:0;
+             if(FAILED(status)&&failures<2)return status;
+-            if(FAILED(status))throw std::runtime_error("La GPU no pudo crear el dispositivo grafico (Vulkan, CreateDevice "+
+-                std::to_string(uint32_t(status))+"). Usa \"Probar driver\" en el launcher para ver que le falta.");
++            if(FAILED(status))throw std::runtime_error("The GPU could not create the graphics device (Vulkan, CreateDevice "+
++                std::to_string(uint32_t(status))+"). Use \"Test driver\" in the launcher to see what it is missing.");
+             write(args[6],wrap(device,Kind::Device));return status;
+         }
+         }
+diff --git a/android/app/src/main/cpp/game_data.h b/android/app/src/main/cpp/game_data.h
+index f843844..6504013 100644
+--- a/android/app/src/main/cpp/game_data.h
++++ b/android/app/src/main/cpp/game_data.h
+@@ -5,6 +5,7 @@
+ #include <string>
+ #include <stdexcept>
+ #include <android/log.h>
++#include "nfs_exe_build.h"
+ 
+ constexpr const char* kGameRoot = "/storage/emulated/0/nfsu2";
+ inline void checkGameData() {
+@@ -16,7 +17,7 @@ inline void checkGameData() {
+     std::fclose(exe);
+     struct stat info{};
+     if (read != 2 || magic[0] != 'M' || magic[1] != 'Z' ||
+-        stat((root + "/SPEED2.EXE").c_str(), &info) || info.st_size != 4800512)
++        stat((root + "/SPEED2.EXE").c_str(), &info) || info.st_size != NFS_EXE_FILE_SIZE)
+         throw std::runtime_error("SPEED2.EXE does not match expected image size/header");
+     for (const char* name : {"CARS", "CREDITS", "FRONTEND", "GLOBAL", "LANGUAGES", "MOVIES",
+                              "NIS", "SDATA", "SOUND", "SUBTITLES", "TRACKS"}) {
+diff --git a/android/app/src/main/cpp/gpu_probe.cpp b/android/app/src/main/cpp/gpu_probe.cpp
+index 4d34daf..973d876 100644
+--- a/android/app/src/main/cpp/gpu_probe.cpp
++++ b/android/app/src/main/cpp/gpu_probe.cpp
+@@ -22,11 +22,11 @@ std::string json(const std::string& value) {
+ std::string probe(const char* hooks, const char* temp, const char* directory, const char* library) {
+     struct Loader { void* handle; ~Loader() { if (handle) dlclose(handle); } }
+         loader{nfsOpenVulkan(hooks, temp, directory, library)};
+-    if (!loader.handle) return "{\"driverLoadFailed\":true,\"probeError\":\"No se pudo abrir el driver seleccionado\"}";
++    if (!loader.handle) return "{\"driverLoadFailed\":true,\"probeError\":\"The selected driver could not be opened\"}";
+     auto getProc = nfsVulkanEntry(loader.handle);
+-    if (!getProc) return "{\"driverLoadFailed\":true,\"probeError\":\"El paquete no ofrece vkGetInstanceProcAddr\"}";
++    if (!getProc) return "{\"driverLoadFailed\":true,\"probeError\":\"The package does not provide vkGetInstanceProcAddr\"}";
+     auto createInstance = reinterpret_cast<PFN_vkCreateInstance>(getProc(nullptr, "vkCreateInstance"));
+-    if (!createInstance) return "{\"driverLoadFailed\":true,\"probeError\":\"El paquete no ofrece vkCreateInstance\"}";
++    if (!createInstance) return "{\"driverLoadFailed\":true,\"probeError\":\"The package does not provide vkCreateInstance\"}";
+     uint32_t loaderVersion = VK_API_VERSION_1_0;
+     if (auto version = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(getProc(nullptr, "vkEnumerateInstanceVersion")))
+         version(&loaderVersion);
+@@ -40,7 +40,7 @@ std::string probe(const char* hooks, const char* temp, const char* directory, co
+     if (result != VK_SUCCESS)
+         return "{\"driverLoadFailed\":true,\"probeError\":\"vkCreateInstance: " + std::to_string(result) + "\"}";
+ #define LOAD(name) auto name = reinterpret_cast<PFN_##name>(getProc(instance, #name)); \
+-    if (!name) return "{\"driverLoadFailed\":true,\"probeError\":\"Driver con funciones Vulkan incompletas\"}"
++    if (!name) return "{\"driverLoadFailed\":true,\"probeError\":\"Driver has incomplete Vulkan functions\"}"
+     LOAD(vkDestroyInstance);
+     LOAD(vkEnumeratePhysicalDevices);
+     LOAD(vkGetPhysicalDeviceProperties);
+@@ -53,7 +53,7 @@ std::string probe(const char* hooks, const char* temp, const char* directory, co
+     uint32_t count = 0;
+     if (vkEnumeratePhysicalDevices(instance, &count, nullptr) != VK_SUCCESS || !count) {
+         vkDestroyInstance(instance, nullptr);
+-        return "{\"driverLoadFailed\":true,\"probeError\":\"No se encontró una GPU Vulkan\"}";
++        return "{\"driverLoadFailed\":true,\"probeError\":\"No Vulkan GPU found\"}";
+     }
+     std::vector<VkPhysicalDevice> devices(count);
+     vkEnumeratePhysicalDevices(instance, &count, devices.data());
+diff --git a/android/app/src/main/cpp/guest_boot_worker.h b/android/app/src/main/cpp/guest_boot_worker.h
+index 39a2af6..94a7c06 100644
+--- a/android/app/src/main/cpp/guest_boot_worker.h
++++ b/android/app/src/main/cpp/guest_boot_worker.h
+@@ -9,7 +9,7 @@ class GuestBootWorker {
+     pthread_t thread_{};
+     bool started_=false;
+     std::mutex mutex_;
+-    std::string executable_,status_="Arranque CRT pendiente";
++    std::string executable_,status_="CRT boot pending";
+     static void* run(void* context) {
+         auto& self=*static_cast<GuestBootWorker*>(context);
+         auto result=connectGuestRuntime(self.executable_.c_str());
+@@ -20,7 +20,7 @@ public:
+     void start(const std::string& executable) {
+         if(started_)return;
+         executable_=executable;
+-        {std::lock_guard<std::mutex> guard(mutex_);status_="Ejecutando entrada CRT del juego…";}
++        {std::lock_guard<std::mutex> guard(mutex_);status_="Running CRT entry of the game…";}
+         pthread_attr_t attributes;
+         if(pthread_attr_init(&attributes))throw std::runtime_error("Guest thread attributes failed");
+         int result=pthread_attr_setstacksize(&attributes,64u<<20);
+diff --git a/android/app/src/main/cpp/guest_input.inc b/android/app/src/main/cpp/guest_input.inc
+index 4796568..e1966c5 100644
+--- a/android/app/src/main/cpp/guest_input.inc
++++ b/android/app/src/main/cpp/guest_input.inc
+@@ -268,7 +268,7 @@ std::string keyboardKeyName(uint32_t dik){
+     case 0xc8:return "Arriba";case 0xc9:return "Re Pag";case 0xcb:return "Izquierda";case 0xcd:return "Derecha";
+     case 0xcf:return "Fin";case 0xd0:return "Abajo";case 0xd1:return "Av Pag";case 0xd2:return "Insert";case 0xd3:return "Supr";
+     }
+-    char text[16];std::snprintf(text,sizeof text,"Tecla %02X",dik);return text;
++    char text[16];std::snprintf(text,sizeof text,"Key %02X",dik);return text;
+ }
+ // IDirectInputDevice8::GetObjectInfo(DIDEVICEOBJECTINSTANCEA*, dwObj, dwHow) for the
+ // keyboard (objects are DIK codes, c_dfDIKeyboard offsets) and the mouse (DIMOUSESTATE2).
+diff --git a/android/app/src/main/cpp/guest_network.inc b/android/app/src/main/cpp/guest_network.inc
+index d1db0b3..47980e0 100644
+--- a/android/app/src/main/cpp/guest_network.inc
++++ b/android/app/src/main/cpp/guest_network.inc
+@@ -146,7 +146,7 @@ void count(uint32_t handle,Socket& socket,const std::string& peer,bool sent,ssiz
+     if(now<socket.nextSummary)return;
+     socket.nextSummary=now+std::chrono::seconds(5);
+     for(auto& [address,value]:socket.traffic)
+-        NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Winsock: trafico %08x %s envia %u paq/%u B, recibe %u paq/%u B",handle,address.c_str(),value.sentPackets,value.sentBytes,value.receivedPackets,value.receivedBytes);
++        NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Winsock: traffic %08x %s sends %u pkt/%u B, receives %u pkt/%u B",handle,address.c_str(),value.sentPackets,value.sentBytes,value.receivedPackets,value.receivedBytes);
+     socket.traffic.clear();
+ }
+ bool hardError(ssize_t result){return result<0&&errno!=EAGAIN&&errno!=EWOULDBLOCK;}
+@@ -193,7 +193,7 @@ void socketCreate(){
+     if(family==AF_INET&&type==3&&protocol==1){  // SOCK_RAW + IPPROTO_ICMP: ping
+         int fd=::socket(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK|SOCK_CLOEXEC,IPPROTO_ICMP);
+         if(fd<0){
+-            NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","Winsock: ping ICMP no permitido por Android: %s",std::strerror(errno));
++            NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","Winsock: ICMP ping not allowed by Android: %s",std::strerror(errno));
+             lastError=10013;ret(net::invalidSocket,3);return;  // WSAEACCES, as for a non-admin raw socket on Windows
+         }
+         uint32_t handle=net::newHandle(fd,false);net::sockets[handle].icmp=true;
+@@ -201,12 +201,12 @@ void socketCreate(){
+         ret(handle,3);return;
+     }
+     if(family!=AF_INET||(type!=SOCK_STREAM&&type!=SOCK_DGRAM))
+-        NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","Winsock: socket(af=%u,type=%u,protocol=%u) no soportado desde %08x",family,type,protocol,read32(g_esp));
++        NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","Winsock: socket(af=%u,type=%u,protocol=%u) not supported from %08x",family,type,protocol,read32(g_esp));
+     if(family!=AF_INET){lastError=net::wsaEafnosupport;ret(net::invalidSocket,3);return;}
+     if(type!=SOCK_STREAM&&type!=SOCK_DGRAM){lastError=10044;ret(net::invalidSocket,3);return;}  // WSAESOCKTNOSUPPORT
+     int fd=::socket(AF_INET,int(type)|SOCK_NONBLOCK|SOCK_CLOEXEC,int(protocol));
+     if(fd<0){
+-        NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","Winsock: socket(af=%u,type=%u,protocol=%u) fallo: %s",family,type,protocol,std::strerror(errno));
++        NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","Winsock: socket(af=%u,type=%u,protocol=%u) failed: %s",family,type,protocol,std::strerror(errno));
+         lastError=net::wsaError(errno);ret(net::invalidSocket,3);return;
+     }
+     uint32_t handle=net::newHandle(fd,false);
+@@ -225,7 +225,7 @@ void socketBind(){
+     // A raw ICMP socket ignores the port; on a ping socket it is the echo id and low ones need privileges.
+     if(socket->icmp&&address.ss_family==AF_INET)reinterpret_cast<sockaddr_in*>(&address)->sin_port=0;
+     int status=::bind(socket->fd,reinterpret_cast<sockaddr*>(&address),length);int error=errno;
+-    NFS_RUNTIME_LOG(status?ANDROID_LOG_WARN:ANDROID_LOG_INFO,"NFSU2","Winsock: bind %08x %s%s%s",arg(0),net::describe(address).c_str(),status?" fallo: ":"",status?std::strerror(error):"");
++    NFS_RUNTIME_LOG(status?ANDROID_LOG_WARN:ANDROID_LOG_INFO,"NFSU2","Winsock: bind %08x %s%s%s",arg(0),net::describe(address).c_str(),status?" failed: ":"",status?std::strerror(error):"");
+     errno=error;ret(status?net::failErrno():0,3);
+ }
+ void socketListen(){
+@@ -281,7 +281,7 @@ void socketSendTo(){
+     socket=net::find(arg(0));  // the call may have waited with the machine released
+     if(socket){
+         int error=errno;
+-        if(net::hardError(sent))NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","Winsock: sendto %08x -> %s fallo: %s",arg(0),addressLength?net::describe(address).c_str():"(conectado)",std::strerror(error));
++        if(net::hardError(sent))NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","Winsock: sendto %08x -> %s failed: %s",arg(0),addressLength?net::describe(address).c_str():"(conectado)",std::strerror(error));
+         else if(sent>=0&&addressLength){net::notePeer(*socket,"envia a",net::describe(address),sent);net::count(arg(0),*socket,net::describe(address),true,sent);}
+         errno=error;
+     }
+@@ -311,7 +311,7 @@ void socketRecvFrom(){
+             peerLength=sizeof peer;return ::recvfrom(fd,message.data(),message.size(),int(flags&2),reinterpret_cast<sockaddr*>(&peer),&peerLength);});
+         if(received<0){ret(net::failErrno(),6);return;}
+         message.resize(size_t(received));
+-        if(auto* current=net::find(arg(0))){net::notePeer(*current,"ping: respuesta de",net::describe(peer),received);net::count(arg(0),*current,net::describe(peer),false,received);}
++        if(auto* current=net::find(arg(0))){net::notePeer(*current,"ping: reply from",net::describe(peer),received);net::count(arg(0),*current,net::describe(peer),false,received);}
+         auto packet=net::icmpPacket(*net::find(arg(0)),std::move(message),*reinterpret_cast<sockaddr_in*>(&peer));
+         if(peerLength&&!net::storeAddress(address,lengthPointer,peer,std::min<socklen_t>(peerLength,16))){ret(net::fail(net::wsaEfault),6);return;}
+         if(length)std::memcpy(data,packet.data(),std::min<size_t>(length,packet.size()));
+@@ -321,10 +321,10 @@ void socketRecvFrom(){
+     // MSG_TRUNC reports the full datagram size: Windows fails a short buffer with WSAEMSGSIZE.
+     ssize_t received=net::blocking(*socket,POLLIN,socket->recvTimeout,[&](int fd){
+         peerLength=sizeof peer;return ::recvfrom(fd,data,length,int(flags&3)|MSG_TRUNC,reinterpret_cast<sockaddr*>(&peer),&peerLength);});
+-    if(net::hardError(received)){int error=errno;NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","Winsock: recvfrom %08x fallo: %s",arg(0),std::strerror(error));errno=error;}
++    if(net::hardError(received)){int error=errno;NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","Winsock: recvfrom %08x failed: %s",arg(0),std::strerror(error));errno=error;}
+     if(received<0){ret(net::failErrno(),6);return;}
+     socket=net::find(arg(0));
+-    if(socket&&peerLength){net::notePeer(*socket,"recibe de",net::describe(peer),received);net::count(arg(0),*socket,net::describe(peer),false,received);}
++    if(socket&&peerLength){net::notePeer(*socket,"receives from",net::describe(peer),received);net::count(arg(0),*socket,net::describe(peer),false,received);}
+     if(peerLength&&!net::storeAddress(address,lengthPointer,peer,std::min<socklen_t>(peerLength,16))){ret(net::fail(net::wsaEfault),6);return;}
+     if(uint32_t(received)>length){ret(net::fail(net::wsaEmsgsize),6);return;}
+     ret(uint32_t(received),6);
+@@ -345,7 +345,7 @@ void socketIoctl(){
+     switch(command){
+     case 0x8004667eu:socket->guestNonBlocking=read32(value)!=0;ret(0,3);return;  // FIONBIO
+     case 0x4004667fu:{int pending=0;if(::ioctl(socket->fd,FIONREAD,&pending)){ret(net::failErrno(),3);return;}write32(value,uint32_t(pending));ret(0,3);return;}  // FIONREAD
+-    default:throw GuestStop("ioctlsocket comando pendiente: "+hex(command)+" desde "+hex(g_cur_func));
++    default:throw GuestStop("ioctlsocket command pending: "+hex(command)+" from "+hex(g_cur_func));
+     }
+ }
+ void socketOption(){
+@@ -371,11 +371,11 @@ void socketOption(){
+             else option.l_onoff=integer()?0:1;
+             result=::setsockopt(socket->fd,SOL_SOCKET,SO_LINGER,&option,sizeof option)?net::failErrno():0;break;
+         }
+-        default:throw GuestStop("setsockopt SOL_SOCKET opcion pendiente: "+hex(name)+" desde "+hex(g_cur_func));
++        default:throw GuestStop("setsockopt SOL_SOCKET option pending: "+hex(name)+" from "+hex(g_cur_func));
+         }
+     }else if(level==IPPROTO_TCP&&name==1)result=set(IPPROTO_TCP,TCP_NODELAY,integer());
+     else if(level==IPPROTO_IP&&name==4)result=set(IPPROTO_IP,IP_TTL,integer());
+-    else throw GuestStop("setsockopt nivel "+hex(level)+" opcion "+hex(name)+" pendiente desde "+hex(g_cur_func));
++    else throw GuestStop("setsockopt level "+hex(level)+" option "+hex(name)+" pending from "+hex(g_cur_func));
+     ret(result,5);
+ }
+ // getsockopt for the options a Winsock program reads back.
+@@ -394,10 +394,10 @@ void socketGetOption(){
+         case 0x0020:status=::getsockopt(socket->fd,SOL_SOCKET,SO_BROADCAST,&option,&size);break;
+         case 0x1005:option=int(socket->sendTimeout);break;
+         case 0x1006:option=int(socket->recvTimeout);break;
+-        default:throw GuestStop("getsockopt SOL_SOCKET opcion pendiente: "+hex(name)+" desde "+hex(g_cur_func));
++        default:throw GuestStop("getsockopt SOL_SOCKET option pending: "+hex(name)+" from "+hex(g_cur_func));
+         }
+     }else if(level==IPPROTO_TCP&&name==1)status=::getsockopt(socket->fd,IPPROTO_TCP,TCP_NODELAY,&option,&size);
+-    else throw GuestStop("getsockopt nivel "+hex(level)+" opcion "+hex(name)+" pendiente desde "+hex(g_cur_func));
++    else throw GuestStop("getsockopt level "+hex(level)+" option "+hex(name)+" pending from "+hex(g_cur_func));
+     if(status){ret(net::failErrno(),5);return;}
+     write32(value,uint32_t(option));write32(lengthPointer,4);ret(0,5);
+ }
+@@ -503,7 +503,7 @@ void hostName(){
+ void wsaIoctl(){
+     auto* socket=net::find(arg(0));if(!socket){ret(net::fail(net::wsaEnotsock),9);return;}
+     uint32_t code=arg(1),output=arg(4),capacity=arg(5),returned=arg(6);
+-    if(arg(7)||arg(8))throw GuestStop("WSAIoctl solapado pendiente desde "+hex(g_cur_func));
++    if(arg(7)||arg(8))throw GuestStop("WSAIoctl overlapped pending from "+hex(g_cur_func));
+     if(code==0xc8000014u){
+         // SIO_ROUTING_INTERFACE_QUERY: the local address the host routes toward the given destination.
+         sockaddr_storage target;socklen_t length=net::guestAddress(arg(2),arg(3),target);
+@@ -524,7 +524,7 @@ void wsaIoctl(){
+         NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU2","Winsock: route toward %s uses local %s",to,text);
+         ret(0,9);return;
+     }
+-    if(code!=0x4004747fu)throw GuestStop("WSAIoctl codigo pendiente: "+hex(code)+" desde "+hex(g_cur_func));
++    if(code!=0x4004747fu)throw GuestStop("WSAIoctl code pending: "+hex(code)+" from "+hex(g_cur_func));
+     std::vector<std::array<uint8_t,76>> rows;ifaddrs* list=nullptr;
+     if(getifaddrs(&list)==0){
+         for(auto* entry=list;entry;entry=entry->ifa_next){
+@@ -561,7 +561,7 @@ void netbios(){
+         std::memset(ptr(buffer,length),0,length);std::memcpy(ptr(buffer,6),mac,6);
+         uint16_t written=std::min<uint16_t>(length,60);std::memcpy(block+8,&written,2);break;
+     }
+-    default:throw GuestStop("Netbios comando pendiente: "+hex(command)+" desde "+hex(g_cur_func));
++    default:throw GuestStop("Netbios command pending: "+hex(command)+" from "+hex(g_cur_func));
+     }
+     block[1]=status;block[49]=status;ret(status,1);
+ }
+diff --git a/android/app/src/main/cpp/guest_runtime.cpp b/android/app/src/main/cpp/guest_runtime.cpp
+index 10358d2..b5750ec 100644
+--- a/android/app/src/main/cpp/guest_runtime.cpp
++++ b/android/app/src/main/cpp/guest_runtime.cpp
+@@ -1,4 +1,5 @@
+ #include "game_log.h"
++#include "nfs_exe_build.h"
+ #include "crash_report.h"
+ #include "game_language.h"
+ #include "game_mods.h"
+@@ -276,7 +277,7 @@ uint32_t allocate(uint32_t bytes) {
+ }
+ void unsupported() {
+     uint32_t index = (lastImport-importBase)/16;
+-    throw GuestStop("HLE pendiente: " + imports.at(index).name + " desde " + hex(g_cur_func));
++    throw GuestStop("HLE pending: " + imports.at(index).name + " from " + hex(g_cur_func));
+ }
+ void getVersion() {
+     uint32_t out = arg(0), bytes=read32(out);
+@@ -519,9 +520,9 @@ void loadImage(const char* path) {
+     auto nt=fileStruct<pe_nt_headers32>(file,dos.e_lfanew);
+     if (nt.Signature!=0x4550 || nt.FileHeader.Machine!=0x14c || nt.OptionalHeader.Magic!=0x10b ||
+         nt.FileHeader.SizeOfOptionalHeader<sizeof(pe_opt_header32)) throw GuestStop("Expected x86 PE32");
+-    auto opt=nt.OptionalHeader; imageBase=opt.ImageBase; imageSize=opt.SizeOfImage;
++    auto opt=nt.OptionalHeader; imageBase=opt.ImageBase; imageSize=(opt.SizeOfImage+0xfffu)&~0xfffu;  // some builds leave it unaligned
+     resourceRva=opt.DataDirectory[2].VirtualAddress;resourceSize=opt.DataDirectory[2].Size;
+-    if (imageBase!=0x400000 || imageSize!=0x532000 || opt.AddressOfEntryPoint!=0x35bcc7)
++    if (imageBase!=0x400000 || imageSize!=NFS_EXE_SIZE_OF_IMAGE || opt.AddressOfEntryPoint!=0x35bcc7)
+         throw GuestStop("PE layout does not match generated NFSU2 code");
+     memory->commit(imageBase,imageSize);
+     imageRange(0,opt.SizeOfHeaders);
+@@ -840,7 +841,7 @@ extern "C" int nfs_android_resolution(){
+ std::string connectGuestRuntime(const char* executable) {
+     stayOnPerformanceCores(true);  // the guest main thread
+     std::unique_lock<MachineMutex> guard(machine);machineLease=&guard;
+-    if (memory) return "Runtime guest ya inicializado";
++    if (memory) return "Guest runtime already initialized";
+     State original; original.save();
+     try {
+         stopRequested=false;
+@@ -881,9 +882,9 @@ std::string connectGuestRuntime(const char* executable) {
+         testGeneratedCallbacks();
+         if(renderWidth.load()&&renderHeight.load()){
+             uint32_t outputs=allocate(12);write32(outputs+8,0xdeadbeef);
+-            callGuest(0x005bf610,{outputs,outputs+4});
++            callGuest(NFS_RES_SELECTOR_VA,{outputs,outputs+4});
+             if(read32(outputs)!=renderWidth.load()||read32(outputs+4)!=renderHeight.load()||read32(outputs+8)!=0xdeadbeef)throw GuestStop("Guest resolution ABI failed");
+-            for(uint32_t i=0;i<6;++i){write32(0x870d1c,i);callGuest(0x005bf610,{outputs,outputs+4});
++            for(uint32_t i=0;i<6;++i){write32(0x870d1c,i);callGuest(NFS_RES_SELECTOR_VA,{outputs,outputs+4});
+                 if(read32(outputs)!=guestRenderModes[i].width||read32(outputs+4)!=guestRenderModes[i].height||read32(outputs+8)!=0xdeadbeef)throw GuestStop("Guest resolution slot/guard check failed");}
+             write32(0x870d1c,5);firstGameResolution=true;
+             heaps->free(GuestHeaps::process,outputs);
+@@ -898,7 +899,7 @@ std::string connectGuestRuntime(const char* executable) {
+         shutdownD3D9Bridge();
+ #endif
+         original.load();
+-        return "Entrada guest terminada: "+std::to_string(result);
++        return "Guest entry finished: "+std::to_string(result);
+     } catch (const std::exception& e) {
+         NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU2","Guest integration boundary: %s",e.what());
+         if(!std::strstr(e.what(),"ExitProcess("))crashReport.logFiles();
+@@ -907,7 +908,7 @@ std::string connectGuestRuntime(const char* executable) {
+         shutdownD3D9Bridge();
+ #endif
+         original.load();
+-        return std::string("Arranque guest detenido: ")+e.what();
++        return std::string("Guest boot stopped: ")+e.what();
+     }
+ }
+ void requestGuestRuntimeStop() {stopRequested=true;}
+diff --git a/android/app/src/main/cpp/guest_threads.inc b/android/app/src/main/cpp/guest_threads.inc
+index 04a88af..9a27ac9 100644
+--- a/android/app/src/main/cpp/guest_threads.inc
++++ b/android/app/src/main/cpp/guest_threads.inc
+@@ -57,7 +57,7 @@ void resetEvent(){auto event=eventHandles.find(arg(0));if(event==eventHandles.en
+ struct GuestThreadExit{uint32_t code;};
+ thread_local bool insideGuestThread=false;
+ void exitThread(){
+-    if(!insideGuestThread)throw GuestStop("ExitThread en el hilo principal desde "+hex(g_cur_func));
++    if(!insideGuestThread)throw GuestStop("ExitThread on the main thread from "+hex(g_cur_func));
+     throw GuestThreadExit{arg(0)};
+ }
+ void* guestThreadEntry(void* context){
+diff --git a/android/app/src/main/cpp/main.cpp b/android/app/src/main/cpp/main.cpp
+index 96f3f86..c3b0899 100644
+--- a/android/app/src/main/cpp/main.cpp
++++ b/android/app/src/main/cpp/main.cpp
+@@ -370,7 +370,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_nfsu2_androidevolved_GameActivity_nat
+     customVulkanDriver=true;
+     void* handle=nfsOpenVulkan(h.c_str(),t.c_str(),d.c_str(),l.c_str());
+     auto entry=nfsVulkanEntry(handle);
+-    if(!entry){customVulkanError="No se pudo cargar el driver Vulkan "+l+". Elige el driver del sistema en el launcher.";return;}
++    if(!entry){customVulkanError="Could not load the Vulkan driver "+l+". Choose the system driver in the launcher.";return;}
+     dxvkAndroidSetInstanceProcAddr(entry);
+ }
+ static void configurePipelineCache(android_app* app){
+@@ -429,7 +429,7 @@ void android_main(android_app* app) {
+             auto status=host.guestWorker.status();
+             if(status!=host.guestStatus){
+                 host.guestStatus=status;
+-                showStatus(app,("Datos accesibles: memoria interna/nfsu2\nVulkan 1.1: presentación activa\n"+status).c_str());
++                showStatus(app,("Data readable: internal storage/nfsu2\nVulkan 1.1: presentation active\n"+status).c_str());
+             }
+             if (host.renderer.device&&!host.renderer.draw()) host.renderer.stop();
+         } catch (const std::exception& e) {
+diff --git a/android/app/src/main/java/com/nfsu2/androidevolved/Diagnostics.java b/android/app/src/main/java/com/nfsu2/androidevolved/Diagnostics.java
+index 9067eb8..0b06362 100644
+--- a/android/app/src/main/java/com/nfsu2/androidevolved/Diagnostics.java
++++ b/android/app/src/main/java/com/nfsu2/androidevolved/Diagnostics.java
+@@ -47,7 +47,7 @@ final class Diagnostics {
+                 int reason = exit.getReason();
+                 if (reason == ApplicationExitInfo.REASON_CRASH || reason == ApplicationExitInfo.REASON_CRASH_NATIVE
+                         || reason == ApplicationExitInfo.REASON_ANR) {
+-                    return (reason == ApplicationExitInfo.REASON_ANR ? "El juego dejó de responder" : "El juego se cerró inesperadamente")
++                    return (reason == ApplicationExitInfo.REASON_ANR ? "The game stopped responding" : "The game closed unexpectedly")
+                             + (exit.getDescription() == null ? "" : " (" + exit.getDescription() + ")");
+                 }
+             }
+@@ -63,16 +63,16 @@ final class Diagnostics {
+         GpuDrivers.Driver driver = GpuDrivers.selected(context);
+         return "NFSU2 Android Evolved " + ReleaseUpdates.installed(context)
+                 + "\nAPK ABI: " + (Process.is64Bit() ? "arm64-v8a" : "armeabi-v7a")
+-                + "\nTeléfono: " + Build.MANUFACTURER + " " + Build.MODEL
++                + "\nPhone: " + Build.MANUFACTURER + " " + Build.MODEL
+                 + "\nAndroid: " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")"
+                 + "\nSoC: " + (Build.VERSION.SDK_INT >= 31 ? Build.SOC_MANUFACTURER + " " + Build.SOC_MODEL : Build.HARDWARE)
+-                + "\nDriver Vulkan: " + (driver == null ? "Sistema" : driver.name)
++                + "\nVulkan driver: " + (driver == null ? "System" : driver.name)
+                 + "\nMods: " + GameMods.describe(GameOptions.get(context, GameOptions.MODS).equals("on")) + "\n";
+     }
+ 
+     static File createReport(Context context) throws Exception {
+         File directory = new File(context.getCacheDir(), "reports");
+-        if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("No se pudo crear el informe.");
++        if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("The report could not be created.");
+         File[] old = directory.listFiles();
+         if (old != null) for (File file : old)
+             if (file.isFile() && file.lastModified() < System.currentTimeMillis() - TimeUnit.DAYS.toMillis(7)) file.delete();
+@@ -80,8 +80,8 @@ final class Diagnostics {
+         File report = new File(directory, "NFSU2-diagnostico-" + date + ".zip");
+         try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(report))) {
+             StringBuilder info = new StringBuilder(summary(context));
+-            info.append("Fecha: ").append(new Date()).append("\nABI: ").append(Arrays.toString(Build.SUPPORTED_ABIS))
+-                    .append("\n\nOpciones:\n");
++            info.append("Date: ").append(new Date()).append("\nABI: ").append(Arrays.toString(Build.SUPPORTED_ABIS))
++                    .append("\n\nOptions:\n");
+             for (GameOptions.Option option : GameOptions.ALL)
+                 info.append(option.key).append('=').append(GameOptions.get(context, option.key)).append('\n');
+             info.append("language=").append(GameOptions.language(context)).append('\n');
+@@ -113,7 +113,7 @@ final class Diagnostics {
+             // Two sessions back at most, and said so: the report may be about something else.
+             if (STOPPED.matcher(session).find()) {
+                 text = session + (name.equals("game.log") ? "" : session.substring(session.lastIndexOf('\n', session.length() - 2) + 1)
+-                        .replaceFirst(" [VDIWEF] (\\S+) : .*", " E $1 : (Registro de una sesión anterior: " + name + ")"));
++                        .replaceFirst(" [VDIWEF] (\\S+) : .*", " E $1 : (Log from a previous session: " + name + ")"));
+                 break;
+             }
+         }
+@@ -153,14 +153,14 @@ final class Diagnostics {
+             "Guest crash: |Guest stall|integration boundary: (?!Guest requested ExitProcess)");
+     // Lines that explain a stop, a stall or a missing piece of the Windows layer.
+     private static final java.util.regex.Pattern KEY_LINE = java.util.regex.Pattern.compile(
+-            "Guest crash: |Guest registers: |Guest stack: |Guest native frames: |Guest read: |Guest missing files|boundary|pendiente"
++            "Guest crash: |Guest registers: |Guest stack: |Guest native frames: |Guest read: |Guest missing files|boundary|pending"
+             + "|nresolved|Guest stall|  thread |Language file |Fatal signal|abort|MessageBox|ReadFile short"
+             + "| [EF] (?!libc|DEBUG)|#[01][0-9] pc [0-9a-f]+ .*libnfsu2");
+     // Per-frame or per-file chatter that crowds out the useful part of the tail.
+     private static final java.util.regex.Pattern NOISE = java.util.regex.Pattern.compile(
+             "Guest file |touch DIK|Keyboard |D3D9 COM|Guest timer|Guest import|Guest LoadLibrary|VirtualProtect|presentation|Audio producer|Audio mix"
+             + "|Audio health|SetActionMap|Bridge ms/frame|Surface Release|DirectInput|DirectSound|Registry |online (thread|native)|Presented frames|minimap |Minimap"
+-            + "|CPU DXT fallback|Movie .* missing|Input Acquire|Data directory|Winsock: trafico");
++            + "|CPU DXT fallback|Movie .* missing|Input Acquire|Data directory|Winsock: traffic");
+     // GitHub refuses the new-issue link past roughly 8 KB once it is URL-encoded.
+     private static final int URL_BUDGET = 7500;
+ 
+@@ -220,9 +220,9 @@ final class Diagnostics {
+         }
+         String text(int errorLines, int tailLines) {
+             List<String> shownErrors = last(errors, errorLines), shownTail = last(tail, tailLines);
+-            return (shownErrors.isEmpty() ? "(sin líneas de error)" : String.join("\n", shownErrors))
+-                    + (frame == null ? "" : "\nÚltimo fotograma: " + frame)
+-                    + (shownTail.isEmpty() ? "" : "\n--- últimas líneas del juego ---\n" + String.join("\n", shownTail));
++            return (shownErrors.isEmpty() ? "(no error lines)" : String.join("\n", shownErrors))
++                    + (frame == null ? "" : "\nLast frame: " + frame)
++                    + (shownTail.isEmpty() ? "" : "\n--- last game lines ---\n" + String.join("\n", shownTail));
+         }
+     }
+ 
+@@ -235,12 +235,12 @@ final class Diagnostics {
+ 
+     static Issue issue(Context context, String crash) {
+         ErrorLog log = new ErrorLog(context);
+-        String title = "[Android] " + Build.MODEL + ": " + (crash == null ? "" : "cierre inesperado");
++        String title = "[Android] " + Build.MODEL + ": " + (crash == null ? "" : "unexpected shutdown");
+         int errors = log.errors.size(), tail = Math.min(log.tail.size(), 40);
+         while (true) {
+-            String body = "### Qué ocurrió\n" + (crash == null ? "" : crash + "\n") + "\n### Pasos para reproducirlo\n\n"
+-                    + "### Dispositivo\n" + summary(context)
+-                    + "\n### Resumen técnico\n```\n" + log.text(errors, tail) + "\n```\n";
++            String body = "### What happened\n" + (crash == null ? "" : crash + "\n") + "\n### Steps to reproduce\n\n"
++                    + "### Device\n" + summary(context)
++                    + "\n### Technical summary\n```\n" + log.text(errors, tail) + "\n```\n";
+             // Form encoding: a space is "+", not "%20", so about a fifth more log fits.
+             String link = ISSUES + "?title=" + encode(title) + "&body=" + encode(body);
+             if (link.length() <= URL_BUDGET || (tail == 0 && errors <= 1))
+@@ -262,17 +262,17 @@ final class Diagnostics {
+         values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/NFSU2");
+         android.content.ContentResolver resolver = context.getContentResolver();
+         Uri target = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+-        if (target == null) throw new IOException("No se pudo crear el archivo en Descargas.");
++        if (target == null) throw new IOException("The file could not be created in Downloads.");
+         try (InputStream input = new java.io.FileInputStream(report);
+              java.io.OutputStream output = resolver.openOutputStream(target, "w")) {
+-            if (output == null) throw new IOException("No se pudo escribir en Descargas.");
++            if (output == null) throw new IOException("Could not write to Downloads.");
+             byte[] buffer = new byte[65536];
+             for (int n; (n = input.read(buffer)) != -1;) output.write(buffer, 0, n);
+         } catch (IOException error) {
+             resolver.delete(target, null, null);
+             throw error;
+         }
+-        return "Descargas/NFSU2/" + report.getName();
++        return "Downloads/NFSU2/" + report.getName();
+     }
+ 
+     private static void add(ZipOutputStream zip, String name, byte[] data) throws IOException {
+@@ -331,7 +331,7 @@ final class Diagnostics {
+                                     readLimited(trace));
+                             traceAdded = true;
+                         }
+-                    } catch (IOException error) { info.append("Traza no disponible: ").append(error).append('\n'); }
++                    } catch (IOException error) { info.append("Trace not available: ").append(error).append('\n'); }
+                 }
+             }
+         } catch (RuntimeException error) { info.append(error); }
+diff --git a/android/app/src/main/java/com/nfsu2/androidevolved/DriverArchive.java b/android/app/src/main/java/com/nfsu2/androidevolved/DriverArchive.java
+index 3c5ca2b..666a3b8 100644
+--- a/android/app/src/main/java/com/nfsu2/androidevolved/DriverArchive.java
++++ b/android/app/src/main/java/com/nfsu2/androidevolved/DriverArchive.java
+@@ -18,25 +18,25 @@ final class DriverArchive {
+             ZipEntry entry;
+             byte[] buffer = new byte[65536];
+             while ((entry = zip.getNextEntry()) != null) {
+-                if (++entries > 1024) throw new IOException("El ZIP contiene demasiados archivos.");
++                if (++entries > 1024) throw new IOException("The ZIP contains too many files.");
+                 String name = entry.getName();
+                 File file = new File(root, name);
+                 if (name.startsWith("/") || name.contains("\\") || name.contains(":") || name.split("/").length > 32 ||
+                         !file.getCanonicalPath().startsWith(prefix) || !seen.add(file.getCanonicalPath()))
+-                    throw new IOException("El ZIP contiene rutas no válidas o repetidas.");
++                    throw new IOException("The ZIP contains invalid or duplicate paths.");
+                 if (entry.isDirectory()) {
+-                    if (!file.isDirectory() && !file.mkdirs()) throw new IOException("No se pudo crear la carpeta.");
++                    if (!file.isDirectory() && !file.mkdirs()) throw new IOException("The folder could not be created.");
+                     continue;
+                 }
+                 if (!file.getParentFile().isDirectory() && !file.getParentFile().mkdirs())
+-                    throw new IOException("No se pudo crear la carpeta.");
++                    throw new IOException("The folder could not be created.");
+                 long size = 0;
+                 try (FileOutputStream output = new FileOutputStream(file)) {
+                     int n;
+                     while ((n = zip.read(buffer)) != -1) {
+                         size += n; total += n;
+                         if (size > LIMIT / 2 || total > LIMIT || (file.getName().equals("meta.json") && size > 65536))
+-                            throw new IOException("El paquete de driver es demasiado grande.");
++                            throw new IOException("The driver package is too large.");
+                         output.write(buffer, 0, n);
+                     }
+                 }
+@@ -49,13 +49,13 @@ final class DriverArchive {
+         try (DataInputStream input = new DataInputStream(new FileInputStream(library))) { input.readFully(h); }
+         if (h[0] != 127 || h[1] != 'E' || h[2] != 'L' || h[3] != 'F' || h[4] != 2 || h[5] != 1 ||
+                 h[16] != 3 || h[17] != 0 || (h[18] & 255) != 183 || h[19] != 0)
+-            throw new IOException("El driver debe ser una biblioteca Android ARM64 (.so), no de PC ni de 32 bits.");
++            throw new IOException("The driver must be an Android ARM64 library (.so), not a PC or 32-bit one.");
+     }
+ 
+     static void delete(File file) throws IOException {
+-        if (Files.isSymbolicLink(file.toPath())) throw new IOException("Enlace inesperado en el paquete.");
++        if (Files.isSymbolicLink(file.toPath())) throw new IOException("Unexpected link in the package.");
+         File[] children = file.listFiles();
+         if (children != null) for (File child : children) delete(child);
+-        if (file.exists() && !file.delete()) throw new IOException("No se pudo eliminar " + file.getName());
++        if (file.exists() && !file.delete()) throw new IOException("Could not delete " + file.getName());
+     }
+ }
+diff --git a/android/app/src/main/java/com/nfsu2/androidevolved/GameActivity.java b/android/app/src/main/java/com/nfsu2/androidevolved/GameActivity.java
+index 9230a8f..68b8b10 100644
+--- a/android/app/src/main/java/com/nfsu2/androidevolved/GameActivity.java
++++ b/android/app/src/main/java/com/nfsu2/androidevolved/GameActivity.java
+@@ -71,24 +71,24 @@ public final class GameActivity extends NativeActivity {
+         }
+     }
+     private void showTiltOptions() {
+-        if(tiltSensor==null) {Toast.makeText(this,"Este dispositivo no dispone de acelerómetro",Toast.LENGTH_LONG).show();return;}
++        if(tiltSensor==null) {Toast.makeText(this,"This device has no accelerometer",Toast.LENGTH_LONG).show();return;}
+         android.content.SharedPreferences options=getSharedPreferences("touch_layouts_v1",MODE_PRIVATE);
+         LinearLayout form=new LinearLayout(this);form.setOrientation(LinearLayout.VERTICAL);form.setPadding(dp(24),dp(8),dp(24),dp(8));
+-        CheckBox enabled=new CheckBox(this);enabled.setText("Girar inclinando el celular");enabled.setChecked(tiltEnabled);form.addView(enabled);
+-        CheckBox invert=new CheckBox(this);invert.setText("Invertir dirección");invert.setChecked(tiltInvert);form.addView(invert);
+-        TextView label=new TextView(this);label.setText("Sensibilidad: "+tiltSensitivity+"×");form.addView(label);
++        CheckBox enabled=new CheckBox(this);enabled.setText("Steer by tilting the phone");enabled.setChecked(tiltEnabled);form.addView(enabled);
++        CheckBox invert=new CheckBox(this);invert.setText("Invert steering");invert.setChecked(tiltInvert);form.addView(invert);
++        TextView label=new TextView(this);label.setText("Sensitivity: "+tiltSensitivity+"×");form.addView(label);
+         android.widget.SeekBar sensitivity=new android.widget.SeekBar(this);sensitivity.setMax(30);sensitivity.setProgress(Math.round(tiltSensitivity*10)-10);form.addView(sensitivity);
+         sensitivity.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+             public void onStartTrackingTouch(android.widget.SeekBar bar) {}public void onStopTrackingTouch(android.widget.SeekBar bar) {}
+-            public void onProgressChanged(android.widget.SeekBar bar,int progress,boolean user) {label.setText("Sensibilidad: "+((progress+10)/10f)+"×");}
++            public void onProgressChanged(android.widget.SeekBar bar,int progress,boolean user) {label.setText("Sensitivity: "+((progress+10)/10f)+"×");}
+         });
+-        TextView help=new TextView(this);help.setText("Sostén el celular en tu posición de juego al aplicar. La inclinación activa izquierda/derecha; los pedales siguen siendo táctiles.");form.addView(help);
+-        new AlertDialog.Builder(this).setTitle("Conducción por inclinación").setView(form)
+-                .setPositiveButton("Aplicar y calibrar",(dialog,which)->{
++        TextView help=new TextView(this);help.setText("Hold the phone in your playing position when you apply. Tilting steers left/right; the pedals stay on the touchscreen.");form.addView(help);
++        new AlertDialog.Builder(this).setTitle("Tilt steering").setView(form)
++                .setPositiveButton("Apply and calibrate",(dialog,which)->{
+                     tiltEnabled=enabled.isChecked();tiltInvert=invert.isChecked();tiltSensitivity=(sensitivity.getProgress()+10)/10f;
+                     options.edit().putBoolean("tilt.enabled",tiltEnabled).putBoolean("tilt.invert",tiltInvert).putFloat("tilt.sensitivity",tiltSensitivity).apply();
+                     updateTiltSensor();
+-                }).setNegativeButton("Cancelar",null).show();
++                }).setNegativeButton("Cancel",null).show();
+     }
+     private android.hardware.input.InputManager inputManager;
+     private final android.hardware.input.InputManager.InputDeviceListener gamepadListener=new android.hardware.input.InputManager.InputDeviceListener() {
+@@ -136,13 +136,13 @@ public final class GameActivity extends NativeActivity {
+             touchControls.setGameMode(nativeDrivingControls());
+             // Playing on with the pad after a touch revealed the controls hides them again.
+             if(nativeGamepadUsed())touchControls.gamepadUsed();
+-            if("server.dll".equals(nativeTakeNotice()))showNotice("Carrera LAN","Tu server.dll no es la versión con la que se preparó esta app, así que este teléfono no puede crear una carrera LAN. Sí puedes unirte a una que cree otro jugador. Para crearla, copia en la carpeta nfsu2 el server.dll de la misma instalación de PC de donde sacaste el ejecutable del juego.");
++            if("server.dll".equals(nativeTakeNotice()))showNotice("LAN race","Your server.dll is not the version this app was built with, so this phone cannot host a LAN race. You can still join one hosted by another player. To host, copy into the nfsu2 folder the server.dll from the same PC installation the game executable came from.");
+             touchControls.postDelayed(this,250);
+         }
+     };
+     private void showNotice(String title,String text){
+         new android.app.AlertDialog.Builder(this,android.R.style.Theme_DeviceDefault_Dialog_Alert)
+-                .setTitle(title).setMessage(text).setPositiveButton("Aceptar",null).show();
++                .setTitle(title).setMessage(text).setPositiveButton("OK",null).show();
+     }
+     private static native void nativeTypeText(String value, boolean replace);
+     private static native void nativePointer(float x, float y, int phase);
+@@ -166,31 +166,31 @@ public final class GameActivity extends NativeActivity {
+                 .setSingleChoiceItems(option.labels,selected,(dialog,which)->{
+                     GameOptions.set(this,GameOptions.FPS,option.values[which]);
+                     nativeFrameLimit(Integer.parseInt(option.values[which]));dialog.dismiss();
+-                }).setNegativeButton("Cancelar",null).show();
++                }).setNegativeButton("Cancel",null).show();
+     }
+     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+     private void showTextInput() {
+         EditText name = new EditText(this);
+         name.setSingleLine(true);
+-        name.setHint("Nombre, correo o contraseña");
++        name.setHint("Name, email or password");
+         name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(40)});
+         name.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD |
+                 InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+         name.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+         CheckBox replace = new CheckBox(this);
+-        replace.setText("Reemplazar el nombre actual");replace.setChecked(true);
++        replace.setText("Replace the current name");replace.setChecked(true);
+         LinearLayout form = new LinearLayout(this);form.setOrientation(LinearLayout.VERTICAL);
+         form.setPadding(dp(20), 0, dp(20), 0);form.addView(name);form.addView(replace);
+         AlertDialog dialog = new AlertDialog.Builder(this)
+-                .setTitle("Escribir en el juego")
++                .setTitle("Type into the game")
+                 .setView(form)
+-                .setNegativeButton("Cancelar", null)
+-                .setPositiveButton("Escribir", null)
++                .setNegativeButton("Cancel", null)
++                .setPositiveButton("Type", null)
+                 .create();
+         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
+             String value = name.getText().toString();
+             if (value.isEmpty() || !value.matches("[A-Za-z0-9 .,=/;_+?:!@#$%&*()-]{1,40}")) {
+-                name.setError("Hasta 40 caracteres: letras sin tildes, números y . , - _ @ + ! # $ % & * ( ) = ? / ; :");
++                name.setError("Up to 40 characters: unaccented letters, numbers and . , - _ @ + ! # $ % & * ( ) = ? / ; :");
+                 return;
+             }
+             nativeTypeText(value, replace.isChecked());
+@@ -240,7 +240,7 @@ public final class GameActivity extends NativeActivity {
+         status.setBackgroundColor(0xb0000000);
+         status.setTextSize(18);
+         status.setPadding(24, 16, 24, 16);
+-        status.setText("NFSU2 Android Evolved\nComprobando memoria interna/nfsu2…");
++        status.setText("NFSU2 Android Evolved\nChecking internal storage/nfsu2…");
+         // NativeActivity gives its main window surface to Vulkan; use a separate
+         // non-interactive popup surface for the diagnostic text.
+         statusWindow = new PopupWindow(status, ViewGroup.LayoutParams.WRAP_CONTENT,
+@@ -255,7 +255,7 @@ public final class GameActivity extends NativeActivity {
+     public void setStatus(String message) {
+         runOnUiThread(() -> {
+             if (statusHideTask != null) status.removeCallbacks(statusHideTask);
+-            if (message.contains("Ejecutando entrada CRT")) {
++            if (message.contains("Running CRT entry")) {
+                 status.setText("NFSU2 Android Evolved\n" + message);
+                 statusHideTask = () -> {statusHidden=true;if(statusWindow.isShowing())statusWindow.dismiss();};
+                 status.postDelayed(statusHideTask, 8000);
+@@ -331,7 +331,7 @@ public final class GameActivity extends NativeActivity {
+                     && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+         if (!allowed && !requested) {
+             requested = true;
+-            Toast.makeText(this, "Permite acceso a archivos para leer la carpeta nfsu2 de la memoria interna", Toast.LENGTH_LONG).show();
++            Toast.makeText(this, "Allow file access to read the nfsu2 folder in internal storage", Toast.LENGTH_LONG).show();
+             if (Build.VERSION.SDK_INT >= 30) {
+                 startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                         Uri.parse("package:" + getPackageName())));
+diff --git a/android/app/src/main/java/com/nfsu2/androidevolved/GameMods.java b/android/app/src/main/java/com/nfsu2/androidevolved/GameMods.java
+index 5d6f8dd..3141d2f 100644
+--- a/android/app/src/main/java/com/nfsu2/androidevolved/GameMods.java
++++ b/android/app/src/main/java/com/nfsu2/androidevolved/GameMods.java
+@@ -88,23 +88,13 @@ final class GameMods {
+     static String describe(boolean enabled) {
+         List<String> names = names();
+         if (names.isEmpty()) return "ninguno";
+-        String text = (enabled ? "" : "desactivados; ") + String.join(", ", names);
++        String text = (enabled ? "" : "turned off; ") + String.join(", ", names);
+         List<String> code = unsupported();
+-        return code.isEmpty() ? text : text + "; no compatibles: " + String.join(", ", code);
++        return code.isEmpty() ? text : text + "; unsupported: " + String.join(", ", code);
+     }
+ 
+     private static final String README =
+-            "Carpeta de mods de NFS Underground 2 Android Evolved\n\n"
+-            + "Pon cada mod en su propia carpeta dentro de esta, con la misma estructura que la carpeta del juego:\n"
+-            + "  mods/MiMod/CARS/...\n  mods/MiMod/GLOBAL/...\n"
+-            + "El juego lee los archivos del mod en lugar de los originales. La carpeta del juego no se modifica:\n"
+-            + "para quitar un mod, borra su carpeta, o desactiva los mods en las opciones del launcher.\n\n"
+-            + "- Si dos mods cambian el mismo archivo, gana el que va último por orden alfabético (usa 01_, 02_...).\n"
+-            + "- Si el mod viene dentro de otra carpeta (MiMod/Need for Speed/CARS/...), también funciona.\n"
+-            + "- Solo funcionan mods de archivos de datos: coches, texturas, vinilos, pistas, idiomas (.bin, .bun, .lzc...).\n"
+-            + "  Los mods con .asi, .dll o un .exe modificado no funcionan: el juego es una traducción del speed2.exe original.\n"
+-            + "- Si el juego se cierra con un mod, desactiva los mods y prueba de nuevo antes de reportarlo.\n\n"
+-            + "Mods folder. Put each mod in its own folder here, laid out like the game folder (mods/MyMod/CARS/...).\n"
++            "Mods folder. Put each mod in its own folder here, laid out like the game folder (mods/MyMod/CARS/...).\n"
+             + "The game reads the mod's files instead of the originals; the game folder is not changed. When two mods\n"
+             + "change the same file, the one whose name sorts last wins. Only data mods work: .asi, .dll and .exe\n"
+             + "files cannot run. Turn mods off in the launcher options before reporting a crash.\n";
+diff --git a/android/app/src/main/java/com/nfsu2/androidevolved/GameOptions.java b/android/app/src/main/java/com/nfsu2/androidevolved/GameOptions.java
+index 917cf18..0464c4d 100644
+--- a/android/app/src/main/java/com/nfsu2/androidevolved/GameOptions.java
++++ b/android/app/src/main/java/com/nfsu2/androidevolved/GameOptions.java
+@@ -24,28 +24,28 @@ final class GameOptions {
+             TEXTURES = "textures", MINIMAP = "minimap", LANGUAGE = "language", MODS = "mods";
+ 
+     static final Option[] ALL = {
+-            new Option(RESOLUTION, "Resolución interna", "75",
++            new Option(RESOLUTION, "Internal resolution", "75",
+                     new String[] {"100", "75", "50", "720"},
+-                    new String[] {"Nativa · máxima calidad", "75% · equilibrada", "50% · máximo rendimiento",
++                    new String[] {"Native · best quality", "75% · balanced", "50% · best performance",
+                             "1280×720 · 16:9"}),
+-            new Option(FPS, "Límite de FPS", "120",
++            new Option(FPS, "FPS limit", "120",
+                     new String[] {"30", "60", "90", "120", "0"},
+-                    new String[] {"30 FPS · ahorra batería", "60 FPS", "90 FPS", "120 FPS", "Sin límite"}),
+-            new Option(WIDESCREEN, "Pantalla panorámica", "on",
++                    new String[] {"30 FPS · saves battery", "60 FPS", "90 FPS", "120 FPS", "Unlimited"}),
++            new Option(WIDESCREEN, "Widescreen", "on",
+                     new String[] {"on", "off"},
+-                    new String[] {"HUD y cámara corregidos", "Original 4:3 estirado"}),
+-            new Option(MINIMAP, "Minimapa", "top",
++                    new String[] {"Corrected HUD and camera", "Original 4:3, stretched"}),
++            new Option(MINIMAP, "Minimap", "top",
+                     new String[] {"top", "bottom"},
+-                    new String[] {"Arriba a la izquierda", "Abajo a la izquierda (original)"}),
+-            new Option(LATENCY, "Sincronía CPU/GPU", "2",
++                    new String[] {"Top left", "Bottom left (original)"}),
++            new Option(LATENCY, "CPU/GPU sync", "2",
+                     new String[] {"2", "1"},
+-                    new String[] {"Rendimiento · CPU y GPU en paralelo", "Baja latencia · menos FPS"}),
+-            new Option(TEXTURES, "Texturas comprimidas", "auto",
++                    new String[] {"Performance · CPU and GPU in parallel", "Low latency · fewer FPS"}),
++            new Option(TEXTURES, "Compressed textures", "auto",
+                     new String[] {"auto", "cpu"},
+-                    new String[] {"Automático · GPU si las soporta", "Convertir en CPU · compatibilidad"}),
+-            new Option(MODS, "Mods (carpeta mods)", "on",
++                    new String[] {"Automatic · GPU if supported", "Convert on CPU · compatibility"}),
++            new Option(MODS, "Mods (mods folder)", "on",
+                     new String[] {"on", "off"},
+-                    new String[] {"Activados · se cargan los de la carpeta mods", "Desactivados · juego original"}),
++                    new String[] {"On · load everything in the mods folder", "Off · original game"}),
+     };
+ 
+     private static final String PREFS = "nfsu2_game";
+@@ -86,7 +86,7 @@ final class GameOptions {
+ 
+     /** The game's language folder name (LANGUAGES/<file>.bin) chosen in the launcher. */
+     static String language(Context context) {
+-        return prefs(context).getString(LANGUAGE, "Spanish");
++        return prefs(context).getString(LANGUAGE, "English UK");
+     }
+ 
+     /** Render size for the selected resolution on a display of width × height (landscape). */
+diff --git a/android/app/src/main/java/com/nfsu2/androidevolved/GpuAdvice.java b/android/app/src/main/java/com/nfsu2/androidevolved/GpuAdvice.java
+index 896cfa0..a2004e7 100644
+--- a/android/app/src/main/java/com/nfsu2/androidevolved/GpuAdvice.java
++++ b/android/app/src/main/java/com/nfsu2/androidevolved/GpuAdvice.java
+@@ -89,19 +89,19 @@ final class GpuAdvice {
+     static String advice(Family family) {
+         switch (family) {
+             case ADRENO_TURNIP:
+-                return "Recomendado para tu Snapdragon: Turnip (Mesa) para Adreno 6xx/7xx si el driver del sistema va lento o con errores gráficos. PanVK no sirve para Adreno.";
++                return "Recommended for your Snapdragon: Turnip (Mesa) for Adreno 6xx/7xx if the system driver is slow or shows graphical errors. PanVK does not work on Adreno.";
+             case ADRENO_SYSTEM:
+-                return "Recomendado: el driver del sistema. Turnip para esta Adreno es experimental.";
++                return "Recommended: the system driver. Turnip is experimental on this Adreno.";
+             case MALI_VALHALL:
+-                return "Recomendado para tu GPU Mali: PanVK (Mesa) si el driver del sistema va lento o con errores gráficos. Turnip no sirve para Mali.";
++                return "Recommended for your Mali GPU: PanVK (Mesa) if the system driver is slow or shows graphical errors. Turnip does not work on Mali.";
+             case MALI_OLDER:
+-                return "Recomendado: el driver del sistema. PanVK en Mali-G52/G72/G76 o más antiguas es experimental, y Turnip no sirve para Mali.";
++                return "Recommended: the system driver. PanVK is experimental on Mali-G52/G72/G76 and older, and Turnip does not work on Mali.";
+             case POWERVR:
+-                return "Recomendado: el driver del sistema. No hay un driver alternativo estable para PowerVR; Turnip y PanVK no funcionan en esta GPU.";
++                return "Recommended: the system driver. There is no stable alternative driver for PowerVR; Turnip and PanVK do not work on this GPU.";
+             case XCLIPSE:
+-                return "Recomendado: el driver del sistema. Turnip y PanVK no funcionan en las GPU Xclipse de Samsung.";
++                return "Recommended: the system driver. Turnip and PanVK do not work on Samsung Xclipse GPUs.";
+             default:
+-                return "Recomendado: el driver del sistema.";
++                return "Recommended: the system driver.";
+         }
+     }
+ 
+diff --git a/android/app/src/main/java/com/nfsu2/androidevolved/GpuDrivers.java b/android/app/src/main/java/com/nfsu2/androidevolved/GpuDrivers.java
+index 67af1a7..9211087 100644
+--- a/android/app/src/main/java/com/nfsu2/androidevolved/GpuDrivers.java
++++ b/android/app/src/main/java/com/nfsu2/androidevolved/GpuDrivers.java
+@@ -55,27 +55,27 @@ final class GpuDrivers {
+     }
+     static Driver importZip(Context context, Uri uri) throws Exception {
+         File stage = new File(root(context), ".import-" + UUID.randomUUID());
+-        if (!stage.mkdirs()) throw new IOException("No se pudo crear la carpeta del driver.");
++        if (!stage.mkdirs()) throw new IOException("The driver folder could not be created.");
+         try {
+             InputStream input = context.getContentResolver().openInputStream(uri);
+-            if (input == null) throw new IOException("No se pudo abrir el ZIP.");
++            if (input == null) throw new IOException("The ZIP could not be opened.");
+             DriverArchive.extract(input, stage);
+             File packageRoot = findMeta(stage);
+-            if (packageRoot == null) throw new IOException("Falta meta.json en el ZIP del driver.");
++            if (packageRoot == null) throw new IOException("meta.json is missing from the driver ZIP.");
+             JSONObject meta = new JSONObject(new String(Files.readAllBytes(new File(packageRoot, "meta.json").toPath()), StandardCharsets.UTF_8));
+             String library = meta.getString("libraryName");
+-            if (!library.matches("[A-Za-z0-9_.+-]+\\.so")) throw new IOException("libraryName no es válido.");
++            if (!library.matches("[A-Za-z0-9_.+-]+\\.so")) throw new IOException("libraryName is not valid.");
+             if (meta.optInt("minApi", 26) > Build.VERSION.SDK_INT)
+-                throw new IOException("Este driver necesita una versión más reciente de Android.");
++                throw new IOException("This driver needs a newer Android version.");
+             DriverArchive.validateLibrary(new File(packageRoot, library));
+             String name = meta.optString("name", library);
+-            if (name.trim().isEmpty() || name.length() > 120) throw new IOException("Nombre de driver no válido.");
++            if (name.trim().isEmpty() || name.length() > 120) throw new IOException("Invalid driver name.");
+             // Keep dependencies alongside the main library, including ZIPs with a wrapper directory.
+             String relative = "payload";
+             File installed = new File(root(context), UUID.randomUUID().toString());
+-            if (!installed.mkdirs()) throw new IOException("No se pudo instalar el driver.");
++            if (!installed.mkdirs()) throw new IOException("The driver could not be installed.");
+             try {
+-                if (!packageRoot.renameTo(new File(installed, relative))) throw new IOException("No se pudo instalar el paquete.");
++                if (!packageRoot.renameTo(new File(installed, relative))) throw new IOException("The package could not be installed.");
+                 JSONObject record = new JSONObject().put("name", name).put("libraryName", library).put("folder", relative);
+                 Files.write(new File(installed, "driver.json").toPath(), record.toString().getBytes(StandardCharsets.UTF_8));
+                 readOnly(new File(installed, relative));
+@@ -92,7 +92,7 @@ final class GpuDrivers {
+         if (children != null) for (File child : children) {
+             File candidate = findMeta(child);
+             if (candidate != null) {
+-                if (found != null) throw new IOException("Hay varios meta.json; el paquete es ambiguo.");
++                if (found != null) throw new IOException("There are several meta.json files; the package is ambiguous.");
+                 found = candidate;
+             }
+         }
+@@ -101,12 +101,12 @@ final class GpuDrivers {
+     private static void readOnly(File file) throws IOException {
+         File[] children = file.listFiles();
+         if (children != null) for (File child : children) readOnly(child);
+-        else if (!file.setReadOnly()) throw new IOException("No se pudo proteger la biblioteca del driver.");
++        else if (!file.setReadOnly()) throw new IOException("The driver library could not be protected.");
+     }
+     static void remove(Context context, Driver driver) throws IOException {
+         File target = new File(root(context), driver.id);
+         if (!target.getCanonicalFile().getParentFile().equals(root(context).getCanonicalFile()))
+-            throw new IOException("Ruta de driver no válida.");
++            throw new IOException("Invalid driver path.");
+         DriverArchive.delete(target);
+         if (selectedId(context).equals(driver.id)) select(context, "");
+     }
+diff --git a/android/app/src/main/java/com/nfsu2/androidevolved/GpuProbeActivity.java b/android/app/src/main/java/com/nfsu2/androidevolved/GpuProbeActivity.java
+index 4fa4ad7..1e88bb8 100644
+--- a/android/app/src/main/java/com/nfsu2/androidevolved/GpuProbeActivity.java
++++ b/android/app/src/main/java/com/nfsu2/androidevolved/GpuProbeActivity.java
+@@ -20,18 +20,18 @@ public final class GpuProbeActivity extends Activity {
+     @Override protected void onCreate(Bundle state) {
+         super.onCreate(state);
+         TextView status = new TextView(this);
+-        status.setText("Comprobando el driver Vulkan…");
++        status.setText("Testing the Vulkan driver…");
+         status.setTextColor(0xFFFFFFFF); status.setTextSize(18);
+         status.setGravity(android.view.Gravity.CENTER); status.setBackgroundColor(0xFF0B0F14);
+         setContentView(status);
+         Handler main = new Handler(Looper.getMainLooper());
+-        main.postDelayed(() -> finishReport("{\"probeError\":\"La prueba del driver excedió 20 segundos\",\"driverLoadFailed\":true}"), 20000);
++        main.postDelayed(() -> finishReport("{\"probeError\":\"The driver test took more than 20 seconds\",\"driverLoadFailed\":true}"), 20000);
+         String[] loader = GpuDrivers.loaderArguments(this);
+         new Thread(() -> {
+             String result;
+             try { result = nativeGpuReport(loader[0], loader[1], loader[2], loader[3]); }
+             catch (Exception | LinkageError error) {
+-                result = "{\"probeError\":\"No se pudo ejecutar la prueba: " + error.getClass().getSimpleName() + "\",\"driverLoadFailed\":true}";
++                result = "{\"probeError\":\"The test could not be run: " + error.getClass().getSimpleName() + "\",\"driverLoadFailed\":true}";
+             }
+             String report = result;
+             main.post(() -> finishReport(report));
+diff --git a/android/app/src/main/java/com/nfsu2/androidevolved/GraphicsCache.java b/android/app/src/main/java/com/nfsu2/androidevolved/GraphicsCache.java
+index efab95c..f8d7faf 100644
+--- a/android/app/src/main/java/com/nfsu2/androidevolved/GraphicsCache.java
++++ b/android/app/src/main/java/com/nfsu2/androidevolved/GraphicsCache.java
+@@ -14,16 +14,16 @@ final class GraphicsCache {
+     static final String DIRECTORY = "dxvk-v2";
+ 
+     static void prompt(Activity activity) {
+-        new AlertDialog.Builder(activity).setTitle("Reiniciar caché gráfica")
+-                .setMessage("Se cerrará la sesión actual del juego. Los shaders se volverán a compilar al jugar; las partidas y los ajustes se conservan.")
+-                .setNegativeButton("Cancelar", null)
+-                .setPositiveButton("Reiniciar", (dialog, which) -> reset(activity)).show();
++        new AlertDialog.Builder(activity).setTitle("Reset graphics cache")
++                .setMessage("The current game session will be closed. Shaders will be compiled again while you play; saves and settings are kept.")
++                .setNegativeButton("Cancel", null)
++                .setPositiveButton("Reset", (dialog, which) -> reset(activity)).show();
+     }
+ 
+     private static void reset(Activity activity) {
+         try {
+             ActivityManager manager = (ActivityManager) activity.getSystemService(Activity.ACTIVITY_SERVICE);
+-            if (manager == null) throw new IllegalStateException("No se pudo comprobar el proceso del juego.");
++            if (manager == null) throw new IllegalStateException("Could not check the game process.");
+             List<ActivityManager.RunningAppProcessInfo> running = manager.getRunningAppProcesses();
+             if (running != null) for (ActivityManager.RunningAppProcessInfo process : running)
+                 if (process.uid == Process.myUid() && process.processName.equals(activity.getPackageName() + ":game"))
+@@ -32,14 +32,14 @@ final class GraphicsCache {
+             if (cache.exists()) {
+                 File backup = new File(activity.getCacheDir(), DIRECTORY + "-reset-" + System.currentTimeMillis());
+                 if (!cache.isDirectory() || !cache.renameTo(backup))
+-                    throw new IllegalStateException("No se pudo reiniciar la caché gráfica.");
++                    throw new IllegalStateException("The graphics cache could not be reset.");
+             }
+-            new AlertDialog.Builder(activity).setTitle("Caché gráfica preparada")
+-                    .setMessage("El próximo arranque generará una caché nueva. La anterior queda respaldada en la caché privada de la app.")
+-                    .setPositiveButton("Aceptar", null).show();
++            new AlertDialog.Builder(activity).setTitle("Graphics cache ready")
++                    .setMessage("The next launch will build a new cache. The old one is backed up in the app's private cache.")
++                    .setPositiveButton("OK", null).show();
+         } catch (RuntimeException error) {
+-            new AlertDialog.Builder(activity).setTitle("Caché gráfica").setMessage(error.getMessage())
+-                    .setPositiveButton("Aceptar", null).show();
++            new AlertDialog.Builder(activity).setTitle("Graphics cache").setMessage(error.getMessage())
++                    .setPositiveButton("OK", null).show();
+         }
+     }
+ }
+diff --git a/android/app/src/main/java/com/nfsu2/androidevolved/LauncherActivity.java b/android/app/src/main/java/com/nfsu2/androidevolved/LauncherActivity.java
+index 8eebcb3..a4940a7 100644
+--- a/android/app/src/main/java/com/nfsu2/androidevolved/LauncherActivity.java
++++ b/android/app/src/main/java/com/nfsu2/androidevolved/LauncherActivity.java
+@@ -63,17 +63,17 @@ public final class LauncherActivity extends Activity {
+                 View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+         setContentView(buildScreen());
+         checkUpdates(false);
+-        String updated = ReleaseUpdates.pendingWhatsNew(this);
++        String updated = customBuild() ? null : ReleaseUpdates.pendingWhatsNew(this);
+         if (updated != null) showWhatsNew(updated);
+     }
+ 
+     /** First launch after an update: the installed version's release notes from GitHub. */
+     private void showWhatsNew(String version) {
+         AlertDialog dialog = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+-                .setTitle("¡Actualizado a la versión " + version + "!")
+-                .setMessage("Cargando las novedades…")
+-                .setPositiveButton("Aceptar", (d, which) -> ReleaseUpdates.whatsNewSeen(this))
+-                .setNeutralButton("Ver en GitHub", (d, which) -> {
++                .setTitle("Updated to version " + version + "!")
++                .setMessage("Loading release notes…")
++                .setPositiveButton("OK", (d, which) -> ReleaseUpdates.whatsNewSeen(this))
++                .setNeutralButton("View on GitHub", (d, which) -> {
+                     ReleaseUpdates.whatsNewSeen(this);
+                     openUrl(Uri.parse("https://github.com/codepdbh/nfsu2-recompiled/releases/tag/v" + Uri.encode(version)));
+                 })
+@@ -82,10 +82,10 @@ public final class LauncherActivity extends Activity {
+         ReleaseUpdates.releaseNotes(this, version, notes -> {
+             if (!dialog.isShowing()) return;
+             // In the app, skip the download/install preamble of the release page.
+-            int start = notes == null ? -1 : notes.indexOf("Novedades");
++            int start = notes == null ? -1 : notes.indexOf("What's new");
+             if (start > 0) notes = notes.substring(start);
+             dialog.setMessage(notes != null ? notes
+-                    : "No se pudieron cargar las novedades (sin conexión o aún no publicadas). Puedes verlas en GitHub.");
++                    : "The release notes could not be loaded (offline or not published yet). You can read them on GitHub.");
+         });
+     }
+ 
+@@ -97,9 +97,9 @@ public final class LauncherActivity extends Activity {
+         if (crash != null) {
+             Diagnostics.acknowledgeCrashes(this);
+             new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+-                    .setTitle("El juego se cerró").setMessage(crash + ".\n\n¿Quieres enviar el registro completo a GitHub para que se pueda corregir?")
+-                    .setPositiveButton("Reportar en GitHub", (dialog, which) -> prepareReport(crash))
+-                    .setNegativeButton("Ahora no", null).show();
++                    .setTitle("The game closed").setMessage(crash + ".\n\nDo you want to send the full log to GitHub so the problem can be fixed?")
++                    .setPositiveButton("Report on GitHub", (dialog, which) -> prepareReport(crash))
++                    .setNegativeButton("Not now", null).show();
+         }
+     }
+ 
+@@ -137,7 +137,7 @@ public final class LauncherActivity extends Activity {
+         titles.setOrientation(LinearLayout.VERTICAL);
+         titles.setPadding(dp(14), 0, 0, 0);
+         titles.addView(label("Need for Speed Underground 2", 18, Color.WHITE, true));
+-        titles.addView(label("PC · recompilado de forma nativa para Android", 12, 0x99FFFFFF, false));
++        titles.addView(label("PC · natively recompiled for Android", 12, 0x99FFFFFF, false));
+         header.addView(titles);
+         left.addView(header, new LinearLayout.LayoutParams(-1, -2));
+ 
+@@ -145,7 +145,7 @@ public final class LauncherActivity extends Activity {
+         LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-1, -2);
+         cardParams.topMargin = dp(8);
+         left.addView(card, cardParams);
+-        card.addView(label("ARCHIVOS DEL JUEGO", 12, ACCENT, true));
++        card.addView(label("GAME FILES", 12, ACCENT, true));
+         status = label("", 13, 0xDDFFFFFF, false);
+         status.setPadding(0, dp(4), 0, dp(6));
+         card.addView(status);
+@@ -153,19 +153,19 @@ public final class LauncherActivity extends Activity {
+         checksList.setOrientation(LinearLayout.VERTICAL);
+         card.addView(checksList);
+ 
+-        play = actionButton("JUGAR", true);
++        play = actionButton("PLAY", true);
+         play.setOnClickListener(view -> play());
+         LinearLayout.LayoutParams playParams = new LinearLayout.LayoutParams(-1, dp(54));
+         playParams.topMargin = dp(8);
+         left.addView(play, playParams);
+ 
+-        access = actionButton("Permitir acceso a memoria interna/nfsu2", false);
++        access = actionButton("Allow access to internal storage/nfsu2", false);
+         access.setOnClickListener(view -> requestAccess());
+         LinearLayout.LayoutParams accessParams = new LinearLayout.LayoutParams(-1, dp(46));
+         accessParams.topMargin = dp(10);
+         left.addView(access, accessParams);
+ 
+-        Button channel = actionButton("Canal del desarrollador oficial", false);
++        Button channel = actionButton("Official developer channel", false);
+         channel.setOnClickListener(view -> openChannel());
+         LinearLayout.LayoutParams channelParams = new LinearLayout.LayoutParams(-1, dp(46));
+         channelParams.topMargin = dp(10);
+@@ -176,8 +176,8 @@ public final class LauncherActivity extends Activity {
+         LinearLayout.LayoutParams rightParams = new LinearLayout.LayoutParams(0, -1, 1f);
+         rightParams.leftMargin = dp(24);
+         columns.addView(right, rightParams);
+-        right.addView(label("OPCIONES", 12, ACCENT, true));
+-        TextView note = label("Se aplican al pulsar JUGAR.", 12, 0x88FFFFFF, false);
++        right.addView(label("OPTIONS", 12, ACCENT, true));
++        TextView note = label("Applied when you tap PLAY.", 12, 0x88FFFFFF, false);
+         note.setPadding(0, dp(2), 0, dp(4));
+         right.addView(note);
+         ScrollView scroll = new ScrollView(this);
+@@ -193,25 +193,26 @@ public final class LauncherActivity extends Activity {
+         File root = gameRoot();
+         checksList.removeAllViews();
+         boolean exe = allowed && new File(root, "SPEED2.EXE").isFile();
+-        addCheck("SPEED2.EXE", exe, true);
++        boolean matches = exe && matchesBuild(new File(root, "SPEED2.EXE"));
++        addCheck(exe && !matches ? "SPEED2.EXE does not match this build (SHA-256)" : "SPEED2.EXE", matches, true);
+         StringBuilder missing = new StringBuilder();
+         for (String folder : new String[] {"GLOBAL", "TRACKS", "CARS", "FRONTEND", "LANGUAGES"})
+             if (!(allowed && new File(root, folder).isDirectory())) missing.append(missing.length() == 0 ? "" : ", ").append(folder);
+-        addCheck(missing.length() == 0 ? "Carpetas del juego" : "Faltan carpetas: " + missing, missing.length() == 0, true);
+-        addCheck("HUD panorámico, opcional (scripts/…WidescreenFix.dat)",
++        addCheck(missing.length() == 0 ? "Game folders" : "Missing folders: " + missing, missing.length() == 0, true);
++        addCheck("Widescreen HUD, optional (scripts/…WidescreenFix.dat)",
+                 allowed && new File(root, "scripts/NFSUnderground2.WidescreenFix.dat").isFile(), false);
+-        // Without it the game has no text: JUGAR stays off, so say which file is missing.
++        // Without it the game has no text: PLAY stays off, so say which file is missing.
+         boolean language = allowed && !languages().isEmpty();
+-        if (exe && !language) addCheck("Falta LANGUAGES/<idioma>.bin", false, true);
+-        boolean ready = exe && language;
+-        status.setText(!allowed ? "Permite el acceso a archivos para leer memoria interna/nfsu2."
+-                : ready ? "Memoria interna/nfsu2" : "Copia los archivos de tu juego en memoria interna/nfsu2.");
++        if (exe && !language) addCheck("Missing LANGUAGES/<language>.bin", false, true);
++        boolean ready = matches && language;
++        status.setText(!allowed ? "Allow file access to read internal storage/nfsu2."
++                : ready ? "Internal storage/nfsu2" : "Copy your game files to internal storage/nfsu2.");
+         if (ready) {
+             // The mods folder (GameMods): created with its instructions, its mods listed here.
+             GameMods.prepare();
+             List<String> mods = GameMods.names();
+             if (!mods.isEmpty()) addCheck(GameOptions.get(this, GameOptions.MODS).equals("on")
+-                    ? String.format("Mods: %s", String.join(", ", mods)) : String.format("Mods desactivados en Opciones (%d en la carpeta)", mods.size()), true, true);
++                    ? String.format("Mods: %s", String.join(", ", mods)) : String.format("Mods turned off in Options (%d in the folder)", mods.size()), true, true);
+         }
+         play.setEnabled(ready);
+         play.setAlpha(ready ? 1f : .45f);
+@@ -224,16 +225,16 @@ public final class LauncherActivity extends Activity {
+         GpuDrivers.Driver driver = GpuDrivers.selected(this);
+         // Custom drivers (libadrenotools) exist only in the 64-bit build.
+         if (android.os.Process.is64Bit())
+-            optionsList.addView(optionRow("Driver Vulkan", driver == null ? "Del sistema" : driver.name, this::chooseDriver));
+-        optionsList.addView(optionRow("Probar driver", "GPU y funciones Vulkan", () -> probeDriver(false)));
+-        optionsList.addView(optionRow("Idioma", languageLabel(), this::chooseLanguage));
+-        optionsList.addView(optionRow("Reiniciar caché gráfica", "Regenerar shaders", () -> GraphicsCache.prompt(this)));
++            optionsList.addView(optionRow("Vulkan driver", driver == null ? "System" : driver.name, this::chooseDriver));
++        optionsList.addView(optionRow("Test driver", "GPU and Vulkan features", () -> probeDriver(false)));
++        optionsList.addView(optionRow("Language", languageLabel(), this::chooseLanguage));
++        optionsList.addView(optionRow("Reset graphics cache", "Rebuild shaders", () -> GraphicsCache.prompt(this)));
+         for (GameOptions.Option option : GameOptions.ALL)
+             optionsList.addView(optionRow(option.title, option.label(GameOptions.get(this, option.key)), () -> chooseOption(option)));
+-        optionsList.addView(optionRow("Servidor online", GameOptions.onlineServer(this), this::chooseOnlineServer));
+-        optionsList.addView(optionRow("Buscar actualizaciones",
+-                checkingUpdates ? "Comprobando GitHub…" : "Versión " + ReleaseUpdates.installed(this), () -> checkUpdates(true)));
+-        optionsList.addView(optionRow("Reportar un problema", "Log completo a GitHub", () -> prepareReport(null)));
++        optionsList.addView(optionRow("Online server", GameOptions.onlineServer(this), this::chooseOnlineServer));
++        if (!customBuild()) optionsList.addView(optionRow("Check for updates",
++                checkingUpdates ? "Checking GitHub…" : "Version " + ReleaseUpdates.installed(this), () -> checkUpdates(true)));
++        optionsList.addView(optionRow("Report a problem", "Full log to GitHub", () -> prepareReport(null)));
+     }
+ 
+     // ---- Options ---------------------------------------------------------------------------------------
+@@ -254,18 +255,18 @@ public final class LauncherActivity extends Activity {
+ 
+     private void chooseLanguage() {
+         List<String[]> found = allowed() ? languages() : new ArrayList<>();
+-        if (found.isEmpty()) { message("Idioma", "No se encontraron idiomas en memoria interna/nfsu2/LANGUAGES."); return; }
++        if (found.isEmpty()) { message("Language", "No languages found in internal storage/nfsu2/LANGUAGES."); return; }
+         String[] names = new String[found.size()];
+         int checked = 0;
+         for (int i = 0; i < names.length; i++) {
+             names[i] = found.get(i)[0];
+             if (found.get(i)[1].equals(GameOptions.language(this))) checked = i;
+         }
+-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle("Idioma")
++        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle("Language")
+                 .setSingleChoiceItems(names, checked, (dialog, which) -> {
+                     GameOptions.prefs(this).edit().putString(GameOptions.LANGUAGE, found.get(which)[1]).apply();
+                     dialog.dismiss(); refreshOptions();
+-                }).setNegativeButton("Cancelar", null).show();
++                }).setNegativeButton("Cancel", null).show();
+     }
+ 
+     private void chooseOption(GameOptions.Option option) {
+@@ -276,7 +277,7 @@ public final class LauncherActivity extends Activity {
+                 .setSingleChoiceItems(option.labels, checked, (dialog, which) -> {
+                     GameOptions.set(this, option.key, option.values[which]);
+                     dialog.dismiss(); refreshOptions();
+-                }).setNegativeButton("Cancelar", null).show();
++                }).setNegativeButton("Cancel", null).show();
+     }
+ 
+     private void chooseOnlineServer() {
+@@ -289,20 +290,20 @@ public final class LauncherActivity extends Activity {
+         int pad = (int) (20 * getResources().getDisplayMetrics().density);
+         box.setPadding(pad, pad / 2, pad, 0);
+         box.addView(input);
+-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle("Servidor online")
+-                .setMessage("El modo online del juego (EA Nation) se conecta a este servidor de la comunidad en lugar de los servidores de EA, ya cerrados.")
++        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle("Online server")
++                .setMessage("The game's online mode (EA Nation) connects to this community server instead of EA's servers, which are shut down.")
+                 .setView(box)
+-                .setPositiveButton("Guardar", (dialog, which) -> {
++                .setPositiveButton("Save", (dialog, which) -> {
+                     String value = input.getText().toString().trim();
+-                    if (!GameOptions.validServer(value)) { message("Servidor online", "\"" + value + "\" no es un nombre de servidor válido."); return; }
++                    if (!GameOptions.validServer(value)) { message("Online server", "\"" + value + "\" is not a valid server name."); return; }
+                     GameOptions.prefs(this).edit().putString(GameOptions.ONLINE_SERVER, value).apply();
+                     refreshOptions();
+                 })
+-                .setNeutralButton("Restaurar", (dialog, which) -> {
++                .setNeutralButton("Restore default", (dialog, which) -> {
+                     GameOptions.prefs(this).edit().remove(GameOptions.ONLINE_SERVER).apply();
+                     refreshOptions();
+                 })
+-                .setNegativeButton("Cancelar", null).show();
++                .setNegativeButton("Cancel", null).show();
+     }
+ 
+     /** Title of the driver dialog: this phone's GPU and the driver that suits it (GpuAdvice). */
+@@ -314,7 +315,7 @@ public final class LauncherActivity extends Activity {
+         int padding = Math.round(22 * density);
+         box.setPadding(padding, padding, padding, Math.round(6 * density));
+         android.widget.TextView title = new android.widget.TextView(this);
+-        title.setText("Driver Vulkan");
++        title.setText("Vulkan driver");
+         title.setTextSize(20);
+         title.setTextColor(0xFFFFFFFF);
+         title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+@@ -331,7 +332,7 @@ public final class LauncherActivity extends Activity {
+     private void chooseDriver() {
+         List<GpuDrivers.Driver> drivers = GpuDrivers.list(this);
+         String[] names = new String[drivers.size() + 1];
+-        names[0] = "Driver del sistema";
++        names[0] = "System driver";
+         int selected = 0;
+         for (int i = 0; i < drivers.size(); ++i) {
+             names[i + 1] = drivers.get(i).name;
+@@ -343,18 +344,18 @@ public final class LauncherActivity extends Activity {
+                     refreshOptions(); dialog.dismiss();
+                     String renderer = GpuAdvice.renderer(this);
+                     if (which > 0 && GpuAdvice.mismatched(GpuAdvice.family(renderer), drivers.get(which - 1).name))
+-                        message("Driver Vulkan", String.format(java.util.Locale.ROOT, "Este driver no es para tu GPU (%s): el juego probablemente no arrancará. Elige el driver del sistema o uno hecho para tu GPU.", renderer));
++                        message("Vulkan driver", String.format(java.util.Locale.ROOT, "This driver is not made for your GPU (%s): the game will probably not start. Choose the system driver or one made for your GPU.", renderer));
+                 })
+-                .setPositiveButton("Importar ZIP", (dialog, which) -> startActivityForResult(
++                .setPositiveButton("Import ZIP", (dialog, which) -> startActivityForResult(
+                         new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),
+                         REQUEST_DRIVER_ZIP))
+-                .setNeutralButton("Eliminar seleccionado", (dialog, which) -> {
++                .setNeutralButton("Delete selected", (dialog, which) -> {
+                     GpuDrivers.Driver driver = GpuDrivers.selected(this);
+                     if (driver == null) return;
+                     try { GpuDrivers.remove(this, driver); refreshOptions(); }
+-                    catch (java.io.IOException error) { message("Driver Vulkan", error.getMessage()); }
++                    catch (java.io.IOException error) { message("Vulkan driver", error.getMessage()); }
+                 })
+-                .setNegativeButton("Volver", null).show();
++                .setNegativeButton("Back", null).show();
+     }
+ 
+     private void probeDriver(boolean thenPlay) {
+@@ -373,39 +374,39 @@ public final class LauncherActivity extends Activity {
+             // probe checks may still run the game (issue #1107), so offer it.
+             boolean wantedToPlay = playAfterProbe && !failed;
+             playAfterProbe = false;
+-            String text = failed ? "No se pudo usar el driver: " + gpu.optString("probeError", "error al iniciar Vulkan.")
++            String text = failed ? "The driver could not be used: " + gpu.optString("probeError", "error while starting Vulkan.")
+                     : "GPU: " + gpu.optString("gpu") + "\nVulkan: " + gpu.optString("vulkan")
+                       + "\nDriver: " + gpu.optString("driverName", "—") + " " + gpu.optString("driverInfo", "")
+-                      + "\nTexturas BC: " + (gpu.optBoolean("bcTextures") ? "en la GPU" : "se convierten en la CPU")
++                      + "\nBC textures: " + (gpu.optBoolean("bcTextures") ? "on the GPU" : "converted on the CPU")
+                       + (gpu.optString("vertexFormatsMissing").isEmpty() ? ""
+-                              : "\nTipos de vértice sin soporte: " + gpu.optString("vertexFormatsMissing"))
+-                      + "\n" + (gpu.optBoolean("compatible") ? "Compatible con el juego."
+-                              : "Faltan funciones: " + gpu.optJSONArray("missing"));
++                              : "\nUnsupported vertex formats: " + gpu.optString("vertexFormatsMissing"))
++                      + "\n" + (gpu.optBoolean("compatible") ? "Compatible with the game."
++                              : "Missing features: " + gpu.optJSONArray("missing"));
+             new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+-                    .setTitle("Prueba del driver Vulkan").setMessage(text).setPositiveButton("Aceptar", null)
+-                    .setNeutralButton("Usar driver del sistema", (dialog, which) -> { GpuDrivers.select(this, ""); refreshOptions(); })
+-                    .setNegativeButton(wantedToPlay ? "Jugar igualmente" : null, wantedToPlay ? (dialog, which) -> launch() : null)
++                    .setTitle("Vulkan driver test").setMessage(text).setPositiveButton("OK", null)
++                    .setNeutralButton("Use system driver", (dialog, which) -> { GpuDrivers.select(this, ""); refreshOptions(); })
++                    .setNegativeButton(wantedToPlay ? "Play anyway" : null, wantedToPlay ? (dialog, which) -> launch() : null)
+                     .show();
+-        } catch (Exception error) { message("Prueba del driver Vulkan", "Diagnóstico no válido: " + error.getMessage()); }
++        } catch (Exception error) { message("Vulkan driver test", "Invalid diagnostic: " + error.getMessage()); }
+     }
+ 
+     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+         super.onActivityResult(requestCode, resultCode, data);
+         if (requestCode == REQUEST_DRIVER_PROBE) {
+             showDriverReport(resultCode == RESULT_OK && data != null ? data.getStringExtra("gpu_report")
+-                    : "{\"probeError\":\"La prueba se cerró o fue cancelada.\",\"driverLoadFailed\":true}");
++                    : "{\"probeError\":\"The test closed or was cancelled.\",\"driverLoadFailed\":true}");
+         } else if (requestCode == REQUEST_DRIVER_ZIP && resultCode == RESULT_OK && data != null && data.getData() != null) {
+             Uri zip = data.getData();
+-            status.setText("Importando driver Vulkan…");
++            status.setText("Importing Vulkan driver…");
+             worker.execute(() -> {
+                 try {
+                     GpuDrivers.Driver driver = GpuDrivers.importZip(this, zip);
+                     main.post(() -> {
+                         GpuDrivers.select(this, driver.id); refresh();
+-                        status.setText("Driver importado: " + driver.name + ". Usa Probar driver para comprobarlo.");
++                        status.setText("Driver imported: " + driver.name + ". Use Test driver to check it.");
+                     });
+                 } catch (Exception error) {
+-                    main.post(() -> { refresh(); message("Driver Vulkan", "No se pudo importar el driver: " + error.getMessage()); });
++                    main.post(() -> { refresh(); message("Vulkan driver", "The driver could not be imported: " + error.getMessage()); });
+                 }
+             });
+         }
+@@ -413,29 +414,54 @@ public final class LauncherActivity extends Activity {
+ 
+     // ---- Updates and reports ---------------------------------------------------------------------------
+ 
++    /** Built for one specific SPEED2.EXE (-PnfsExeBuild): upstream APKs do not fit it. */
++    private boolean customBuild() { return !getString(R.string.exe_sha256).isEmpty(); }
++
++    private String checkedExe = "";
++    private boolean checkedExeMatches;
++
++    private boolean matchesBuild(File exe) {
++        String expected = getString(R.string.exe_sha256);
++        if (expected.isEmpty()) return true;
++        String stamp = exe.length() + ":" + exe.lastModified();
++        if (stamp.equals(checkedExe)) return checkedExeMatches;
++        try (java.io.InputStream input = new java.io.FileInputStream(exe)) {
++            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
++            byte[] buffer = new byte[65536];
++            for (int n; (n = input.read(buffer)) > 0; ) digest.update(buffer, 0, n);
++            StringBuilder hex = new StringBuilder();
++            for (byte b : digest.digest()) hex.append(String.format(java.util.Locale.ROOT, "%02x", b & 0xff));
++            checkedExeMatches = hex.toString().equals(expected);
++        } catch (java.io.IOException | java.security.NoSuchAlgorithmException e) {
++            return false;
++        }
++        checkedExe = stamp;
++        return checkedExeMatches;
++    }
++
+     private void checkUpdates(boolean manual) {
+-        if (checkingUpdates) return;
++        if (checkingUpdates || customBuild()) return;
+         checkingUpdates = true;
+         if (optionsList != null) refreshOptions();
+         ReleaseUpdates.check(this, manual, result -> {
+             checkingUpdates = false;
+             if (isFinishing() || isDestroyed()) return;
+             refreshOptions();
+-            if (result.error != null) { if (manual) message("Actualizaciones", result.error); return; }
++            if (result.error != null) { if (manual) message("Updates", result.error); return; }
+             if (!ReleaseVersion.newer(result.tag, ReleaseUpdates.installed(this))) {
+-                if (manual) message("Actualizaciones", "Tienes la versión " + ReleaseUpdates.installed(this)
+-                        + ". No hay una versión más reciente en GitHub.");
++                if (manual) message("Updates", "You have version " + ReleaseUpdates.installed(this)
++                        + ". There is no newer version on GitHub.");
+                 return;
+             }
+             android.content.SharedPreferences updates = ReleaseUpdates.prefs(this);
+             if (!manual && result.tag.equals(updates.getString("notified_tag", ""))) return;
+             updates.edit().putString("notified_tag", result.tag).apply();
+             new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+-                    .setTitle("Nueva versión disponible: " + result.tag)
+-                    .setMessage("Puedes descargarla desde GitHub o seguir jugando con esta versión. Instala el APK encima "
+-                            + "del actual para conservar tus partidas y ajustes.")
+-                    .setPositiveButton("Actualizar", (dialog, which) -> openUrl(Uri.parse(result.url)))
+-                    .setNegativeButton("Más tarde", null).show();
++                    .setTitle("New version available: " + result.tag)
++                    .setMessage("You can download it from GitHub or keep playing this version. Install the APK over "
++                            + "the current one to keep your saves and settings.")
++                    .setPositiveButton("Update", (dialog, which) -> openUrl(Uri.parse(result.url)))
++                    .setNegativeButton("Later", null).show();
+         });
+     }
+ 
+@@ -445,7 +471,7 @@ public final class LauncherActivity extends Activity {
+      * saved when a developer asks for it.
+      */
+     private void prepareReport(String crash) {
+-        status.setText("Preparando el registro…");
++        status.setText("Preparing the log…");
+         worker.execute(() -> {
+             try {
+                 Diagnostics.Issue issue = Diagnostics.issue(this, crash);
+@@ -453,20 +479,20 @@ public final class LauncherActivity extends Activity {
+                     refresh();
+                     if (isFinishing() || isDestroyed()) return;
+                     new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+-                            .setTitle("Reportar en GitHub")
+-                            .setMessage("Se abrirá GitHub con las líneas de error del juego ya escritas. Solo tienes que contar qué pasó y pulsar el botón para enviar; no hace falta adjuntar nada.\n\nEl texto será público: incluye el modelo de tu móvil y el registro del juego. Un registro más largo queda copiado, por si te lo piden: basta con pegarlo en un comentario.")
+-                            .setPositiveButton("Abrir GitHub", (dialog, which) -> {
++                            .setTitle("Report on GitHub")
++                            .setMessage("GitHub will open with the game's error lines already filled in. Just describe what happened and tap the button to submit; there is nothing to attach.\n\nThe text will be public: it includes your phone model and the game log. A longer log is copied to the clipboard in case you are asked for it: just paste it in a comment.")
++                            .setPositiveButton("Open GitHub", (dialog, which) -> {
+                                 try {
+                                     ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(
+                                             android.content.ClipData.newPlainText("log", issue.log));
+                                 } catch (RuntimeException ignored) { }  // only a convenience
+                                 openUrl(issue.uri);
+                             })
+-                            .setNeutralButton("Guardar ZIP", (dialog, which) -> saveReportZip())
+-                            .setNegativeButton("Cancelar", null).show();
++                            .setNeutralButton("Save ZIP", (dialog, which) -> saveReportZip())
++                            .setNegativeButton("Cancel", null).show();
+                 });
+             } catch (Exception error) {
+-                main.post(() -> { refresh(); message("Reportar un problema", "No se pudo preparar el registro: " + error.getMessage()); });
++                main.post(() -> { refresh(); message("Report a problem", "The log could not be prepared: " + error.getMessage()); });
+             }
+         });
+     }
+@@ -475,16 +501,16 @@ public final class LauncherActivity extends Activity {
+         worker.execute(() -> {
+             try {
+                 String location = Diagnostics.saveToDownloads(this, Diagnostics.createReport(this));
+-                main.post(() -> message("Guardar ZIP", "Guardado en: " + location));
++                main.post(() -> message("Save ZIP", "Saved to: " + location));
+             } catch (Exception error) {
+-                main.post(() -> message("Reportar un problema", "No se pudo preparar el registro: " + error.getMessage()));
++                main.post(() -> message("Report a problem", "The log could not be prepared: " + error.getMessage()));
+             }
+         });
+     }
+ 
+     private void openUrl(Uri uri) {
+         try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); }
+-        catch (android.content.ActivityNotFoundException error) { message("GitHub", "No hay un navegador para abrir " + uri); }
++        catch (android.content.ActivityNotFoundException error) { message("GitHub", "No browser available to open " + uri); }
+     }
+ 
+     // ---- Launch ----------------------------------------------------------------------------------------
+@@ -517,22 +543,22 @@ public final class LauncherActivity extends Activity {
+         if (code.isEmpty() || key.equals(GameOptions.prefs(this).getString("mods_unsupported_shown", ""))) return false;
+         GameOptions.prefs(this).edit().putString("mods_unsupported_shown", key).apply();
+         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+-                .setTitle("Mods no compatibles")
+-                .setMessage(String.format("Estos archivos de la carpeta mods son programas (.asi, .dll o .exe) y no pueden funcionar en Android: el juego es una traducción del ejecutable original. Se ignoran. Los mods de datos (coches, texturas, vinilos...) sí funcionan.\n\n%s", String.join("\n", code)))
+-                .setPositiveButton("Jugar así", (dialog, which) -> play())
++                .setTitle("Unsupported mods")
++                .setMessage(String.format("These files in the mods folder are programs (.asi, .dll or .exe) and cannot run on Android: the game is a translation of the original executable. They are ignored. Data mods (cars, textures, vinyls...) do work.\n\n%s", String.join("\n", code)))
++                .setPositiveButton("Play anyway", (dialog, which) -> play())
+                 .show();
+         return true;
+     }
+ 
+     private boolean suggest64BitApk() {
+-        if (android.os.Process.is64Bit() || Build.SUPPORTED_64_BIT_ABIS.length == 0
++        if (customBuild() || android.os.Process.is64Bit() || Build.SUPPORTED_64_BIT_ABIS.length == 0
+                 || GameOptions.prefs(this).getBoolean("abi_asked", false)) return false;
+         GameOptions.prefs(this).edit().putBoolean("abi_asked", true).apply();
+         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+-                .setTitle("Versión de 64 bits disponible")
+-                .setMessage("Tu teléfono es de 64 bits, pero tienes instalado el APK de 32 bits (armeabi-v7a). El APK arm64 va más rápido y admite drivers Turnip y PanVK. Se instala encima de esta versión y conserva tus partidas y ajustes.")
+-                .setPositiveButton("Descargar arm64", (dialog, which) -> openUrl(Uri.parse(ReleaseUpdates.LATEST_PAGE)))
+-                .setNegativeButton("Jugar así", (dialog, which) -> play())
++                .setTitle("64-bit version available")
++                .setMessage("Your phone is 64-bit, but you have the 32-bit APK (armeabi-v7a) installed. The arm64 APK is faster and supports Turnip and PanVK drivers. It installs over this version and keeps your saves and settings.")
++                .setPositiveButton("Download arm64", (dialog, which) -> openUrl(Uri.parse(ReleaseUpdates.LATEST_PAGE)))
++                .setNegativeButton("Play anyway", (dialog, which) -> play())
+                 .show();
+         return true;
+     }
+@@ -546,14 +572,14 @@ public final class LauncherActivity extends Activity {
+         if (!weak || !(resolution.equals("100") || resolution.equals("75"))) return false;
+         GameOptions.prefs(this).edit().putBoolean("light_settings_asked", true).apply();
+         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+-                .setTitle("Ajustes para tu teléfono")
+-                .setMessage("La GPU de este teléfono no llega a resolución nativa o al 75%: el juego va lento y el sonido se corta. ¿Usar resolución al 50%? Puedes cambiarlo después en Opciones.")
+-                .setPositiveButton("Usar ajustes ligeros", (dialog, which) -> {
++                .setTitle("Settings for your phone")
++                .setMessage("This phone's GPU cannot keep up at native or 75% resolution: the game runs slowly and audio cuts out. Use 50% resolution? You can change it later in Options.")
++                .setPositiveButton("Use lighter settings", (dialog, which) -> {
+                     GameOptions.prefs(this).edit().putString(GameOptions.RESOLUTION, "50").apply();
+                     refreshOptions();
+                     play();
+                 })
+-                .setNegativeButton("Jugar así", (dialog, which) -> play())
++                .setNegativeButton("Play anyway", (dialog, which) -> play())
+                 .show();
+         return true;
+     }
+@@ -612,7 +638,7 @@ public final class LauncherActivity extends Activity {
+     // ---- Widgets ---------------------------------------------------------------------------------------
+ 
+     private void addCheck(String name, boolean ok, boolean required) {
+-        TextView row = label((ok ? "✓  " : required ? "✗  " : "!  ") + name + (ok || required ? "" : " · opcional"), 13,
++        TextView row = label((ok ? "✓  " : required ? "✗  " : "!  ") + name + (ok || required ? "" : " · optional"), 13,
+                 ok ? 0xFF7CD992 : required ? 0xFFFF6B6B : 0xFFFFC857, false);
+         row.setPadding(0, dp(2), 0, dp(2));
+         checksList.addView(row);
+@@ -686,7 +712,7 @@ public final class LauncherActivity extends Activity {
+ 
+     private void message(String title, String text) {
+         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+-                .setTitle(title).setMessage(text).setPositiveButton("Aceptar", null).show();
++                .setTitle(title).setMessage(text).setPositiveButton("OK", null).show();
+     }
+ 
+     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+diff --git a/android/app/src/main/java/com/nfsu2/androidevolved/RacingControlsView.java b/android/app/src/main/java/com/nfsu2/androidevolved/RacingControlsView.java
+index d280b5e..5d65321 100644
+--- a/android/app/src/main/java/com/nfsu2/androidevolved/RacingControlsView.java
++++ b/android/app/src/main/java/com/nfsu2/androidevolved/RacingControlsView.java
+@@ -70,7 +70,7 @@ final class RacingControlsView extends View {
+         super(context); this.keys=keys; this.textInput=textInput;
+         layouts=context.getSharedPreferences("touch_layouts_v1",Context.MODE_PRIVATE);
+         style=layouts.getString("style","classic");this.configureTilt=configureTilt;this.configureFrameLimit=configureFrameLimit;
+-        setContentDescription("Controles del juego");
++        setContentDescription("Game controls");
+         setHapticFeedbackEnabled(true);
+         line.setStyle(Paint.Style.STROKE);line.setStrokeCap(Paint.Cap.ROUND);line.setStrokeJoin(Paint.Join.ROUND);
+         text.setTextAlign(Paint.Align.CENTER);text.setTypeface(Typeface.create("sans-serif-condensed",Typeface.BOLD));
+@@ -168,12 +168,12 @@ final class RacingControlsView extends View {
+         for(Control c:controls)drawControl(canvas,c);
+         if(editing) {
+             float w=getWidth()/scale;
+-            drawToolbarButton(canvas,new RectF(w/2-250,18,w/2-150,58),"RESTABLECER");
++            drawToolbarButton(canvas,new RectF(w/2-250,18,w/2-150,58),"RESET");
+             drawToolbarButton(canvas,new RectF(w/2-142,18,w/2-102,58),"−");
+             drawToolbarButton(canvas,new RectF(w/2-94,18,w/2-54,58),"+");
+-            drawToolbarButton(canvas,new RectF(w/2-46,18,w/2+58,58),"GUARDAR");
+-            drawToolbarButton(canvas,new RectF(w/2+66,18,w/2+170,58),"CANCELAR");
+-            drawToolbarButton(canvas,new RectF(w/2-65,70,w/2+65,106),"OPCIONES");
++            drawToolbarButton(canvas,new RectF(w/2-46,18,w/2+58,58),"SAVE");
++            drawToolbarButton(canvas,new RectF(w/2+66,18,w/2+170,58),"CANCEL");
++            drawToolbarButton(canvas,new RectF(w/2-65,70,w/2+65,106),"OPTIONS");
+         }
+         canvas.restore();
+     }
+@@ -338,43 +338,43 @@ final class RacingControlsView extends View {
+         invalidate();return true;
+     }
+     private void showOptions() {
+-        new AlertDialog.Builder(getContext()).setTitle("Opciones de controles")
+-                .setItems(new String[]{"Estilo: clásico / Xbox / PlayStation","Conducción por inclinación","Límite de FPS","Guardar layout con nombre","Cargar layout personalizado"},(dialog,which)->{
++        new AlertDialog.Builder(getContext()).setTitle("Control options")
++                .setItems(new String[]{"Style: classic / Xbox / PlayStation","Tilt steering","FPS limit","Save named layout","Load custom layout"},(dialog,which)->{
+                     if(which==0)chooseStyle();else if(which==1)configureTilt.run();
+                     else if(which==2)configureFrameLimit.run();else if(which==3)saveNamedLayout();else loadNamedLayout();
+-                }).setNegativeButton("Cerrar",null).show();
++                }).setNegativeButton("Close",null).show();
+     }
+     private void chooseStyle() {
+         String[] ids={"classic","xbox","playstation"};
+-        new AlertDialog.Builder(getContext()).setTitle("Estilo de conducción")
+-                .setSingleChoiceItems(new String[]{"Clásico · flechas y pedales","Xbox · volante y A / B / X / Y","PlayStation · volante y × / ○ / □ / △"},style.equals("classic")?0:style.equals("xbox")?1:2,(dialog,which)->{
++        new AlertDialog.Builder(getContext()).setTitle("Driving style")
++                .setSingleChoiceItems(new String[]{"Classic · arrows and pedals","Xbox · wheel and A / B / X / Y","PlayStation · wheel and × / ○ / □ / △"},style.equals("classic")?0:style.equals("xbox")?1:2,(dialog,which)->{
+                     style=ids[which];layouts.edit().putString("style",style).apply();
+                     layoutControls();dialog.dismiss();
+-                }).setNegativeButton("Cancelar",null).show();
++                }).setNegativeButton("Cancel",null).show();
+     }
+     private void saveNamedLayout() {
+-        EditText name=new EditText(getContext());name.setSingleLine();name.setHint("Nombre del layout");
++        EditText name=new EditText(getContext());name.setSingleLine();name.setHint("Layout name");
+         name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(24)});
+-        AlertDialog dialog=new AlertDialog.Builder(getContext()).setTitle("Guardar diseño de "+(racing?"conducción":"menú"))
+-                .setView(name).setPositiveButton("Guardar",null).setNegativeButton("Cancelar",null).create();
++        AlertDialog dialog=new AlertDialog.Builder(getContext()).setTitle("Save layout for "+(racing?"driving":"menus"))
++                .setView(name).setPositiveButton("Save",null).setNegativeButton("Cancel",null).create();
+         dialog.setOnShowListener(ignored->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+-            String value=name.getText().toString().trim();if(value.isEmpty()) {name.setError("Escribe un nombre");return;}
++            String value=name.getText().toString().trim();if(value.isEmpty()) {name.setError("Enter a name");return;}
+             try {
+                 JSONObject data=new JSONObject();data.put("style",style);
+                 for(Control c:controls) {JSONObject item=new JSONObject();
+                     item.put("x",c.area.centerX()/(getWidth()/scale));item.put("y",c.area.centerY()/(getHeight()/scale));
+                     item.put("size",c.area.width()/c.original.width());data.put(c.id,item);}
+                 layouts.edit().putString("preset."+(racing?"race.":"menu.")+value,data.toString()).apply();
+-                saveLayout();Toast.makeText(getContext(),"Layout guardado: "+value,Toast.LENGTH_SHORT).show();dialog.dismiss();
+-            }catch(org.json.JSONException exception) {name.setError("No se pudo guardar el layout");}
++                saveLayout();Toast.makeText(getContext(),"Layout saved: "+value,Toast.LENGTH_SHORT).show();dialog.dismiss();
++            }catch(org.json.JSONException exception) {name.setError("The layout could not be saved");}
+         }));dialog.show();
+     }
+     private void loadNamedLayout() {
+         String prefix="preset."+(racing?"race.":"menu.");ArrayList<String> names=new ArrayList<>();
+         for(String key:layouts.getAll().keySet())if(key.startsWith(prefix))names.add(key.substring(prefix.length()));
+         java.util.Collections.sort(names);
+-        if(names.isEmpty()) {Toast.makeText(getContext(),"Todavía no hay layouts guardados para este modo",Toast.LENGTH_SHORT).show();return;}
+-        new AlertDialog.Builder(getContext()).setTitle("Cargar layout").setItems(names.toArray(new String[0]),(dialog,which)->{
++        if(names.isEmpty()) {Toast.makeText(getContext(),"No saved layouts for this mode yet",Toast.LENGTH_SHORT).show();return;}
++        new AlertDialog.Builder(getContext()).setTitle("Load layout").setItems(names.toArray(new String[0]),(dialog,which)->{
+             try {
+                 JSONObject data=new JSONObject(layouts.getString(prefix+names.get(which),"{}"));
+                 style=data.getString("style");SharedPreferences.Editor save=layouts.edit().putString("style",style);
+@@ -382,8 +382,8 @@ final class RacingControlsView extends View {
+                     JSONObject item=data.getJSONObject(id);save.putFloat(id+".x",(float)item.getDouble("x"))
+                             .putFloat(id+".y",(float)item.getDouble("y")).putFloat(id+".size",(float)item.getDouble("size"));}
+                 save.apply();layoutControls();
+-            }catch(org.json.JSONException exception) {Toast.makeText(getContext(),"No se pudo cargar el layout",Toast.LENGTH_SHORT).show();}
+-        }).setNegativeButton("Cancelar",null).show();
++            }catch(org.json.JSONException exception) {Toast.makeText(getContext(),"The layout could not be loaded",Toast.LENGTH_SHORT).show();}
++        }).setNegativeButton("Cancel",null).show();
+     }
+ 
+     // ---- Input -------------------------------------------------------------------------------------------
+diff --git a/android/app/src/main/java/com/nfsu2/androidevolved/ReleaseUpdates.java b/android/app/src/main/java/com/nfsu2/androidevolved/ReleaseUpdates.java
+index 16cf0d7..936244e 100644
+--- a/android/app/src/main/java/com/nfsu2/androidevolved/ReleaseUpdates.java
++++ b/android/app/src/main/java/com/nfsu2/androidevolved/ReleaseUpdates.java
+@@ -34,7 +34,7 @@ final class ReleaseUpdates {
+         Thread worker = new Thread(() -> {
+             Result result;
+             try { result = fetch(app, force); }
+-            catch (Exception error) { result = new Result(null, null, "No se pudo consultar GitHub. Comprueba tu conexión e inténtalo después."); }
++            catch (Exception error) { result = new Result(null, null, "GitHub could not be reached. Check your connection and try again later."); }
+             Result value = result;
+             main.post(() -> callback.accept(value));
+         }, "GitHubReleaseCheck");
+@@ -127,12 +127,12 @@ final class ReleaseUpdates {
+                         .putString("latest_tag", "").putString("latest_url", REPO + "releases").apply();
+                 return new Result("", REPO + "releases", null);
+             }
+-            if (code != 200) throw new IOException("GitHub no disponible");
++            if (code != 200) throw new IOException("GitHub unavailable");
+             ByteArrayOutputStream body = new ByteArrayOutputStream();
+             try (InputStream input = connection.getInputStream()) {
+                 byte[] buffer = new byte[8192]; int n;
+                 while ((n = input.read(buffer)) != -1) {
+-                    if (body.size() + n > 512 * 1024) throw new IOException("Respuesta demasiado grande");
++                    if (body.size() + n > 512 * 1024) throw new IOException("Response too large");
+                     body.write(buffer, 0, n);
+                 }
+             }
+diff --git a/config/hooks-8f6a9ae2.txt b/config/hooks-8f6a9ae2.txt
+new file mode 100644
+index 0000000..ef94f17
+--- /dev/null
++++ b/config/hooks-8f6a9ae2.txt
+@@ -0,0 +1,33 @@
++# Hook sites for the SPEED2.EXE with SHA-256 8F6A9AE2...A297 (4,788,224 bytes).
++# Select with NFSU2_EXE_BUILD=8f6a9ae2. Same order and purpose as hooks.txt.
++# Each address was checked against the disassembly of this binary.
++# VA        purpose
++0x0051B3CF  HUD anchor X after mov [esp+A0h], 320.0
++0x005368DC  HUD anchor X after mov [esp+74h], 320.0
++0x00536AAD  HUD anchor X after mov [esp+84h], 320.0
++0x00536CDD  HUD anchor X after mov [esp+94h], 320.0
++0x00537025  HUD anchor X after mov [esp+74h], 320.0
++0x0050B4F9  HUD anchor X after mov [esp+1A0h], 320.0
++0x0048B644  HUD anchor X after mov [0082D2D8h], 320.0
++0x005CC10D  rear-view mirror right X1 (440.0)
++0x005CC11D  rear-view mirror left X1 (200.0)
++0x005CC12D  rear-view mirror left X2 (200.0)
++0x005CC13D  rear-view mirror right X2 (440.0)
++0x005CBF09  cutscene border width (640.0)
++0x005CBF19  cutscene border width (640.0)
++0x005CBE9D  cutscene border width (640.0)
++0x005CBEB5  cutscene border width (640.0)
++0x005C727E  radar mask width (640.0)
++0x005C728E  radar mask width (640.0)
++0x005C7296  radar mask height (480.0)
++0x005C72A6  radar mask height (480.0)
++0x0051B198  HUD element position (HudHook)
++0x0051D665  radar blip position (BlipsHook)
++0x004C6759  HUD element position (HudHook2)
++0x0050516F  stop sign position (StopSignHook)
++0x00536A42  FMV quad extents (FMVWidescreenMode 1)
++0x005C7F74  3D view scale per view id (FixFOV)
++0x005C7FFE  FixFOV constant 1 (fdivr 1.0)
++0x005C8010  FixFOV constant 2 (fmul 0.5)
++0x005C8035  FixFOV constant 3 (fdivr 1.0)
++0x005D2C22  particle frame time pushed as 1/60 (FPSLimit; push 0x3C888889)
+diff --git a/docs/CUSTOM_BUILD_8F6A9AE2.md b/docs/CUSTOM_BUILD_8F6A9AE2.md
+new file mode 100644
+index 0000000..90be422
+--- /dev/null
++++ b/docs/CUSTOM_BUILD_8F6A9AE2.md
+@@ -0,0 +1,58 @@
++# English build for SPEED2.EXE 8F6A9AE2 (ARM32)
++
++SHA-256 `8f6a9ae2c4cfa01181d2fd755d99c6f4b7103f60273908ea1de1e719dfe2a297`, 4,788,224 bytes.
++Upstream base: commit `8746c00` (v0.14.21).
++
++## Differences from the default executable
++| Item | Default | This build |
++|---|---|---|
++| File size | 4,800,512 | 4,788,224 |
++| SizeOfImage | 0x532000 | 0x52FC18 (rounded to 0x530000 by the loader) |
++| Entry point RVA | 0x35BCC7 | 0x35BCC7 |
++| Some code (hooks, resolution selector) | | moved by +0x10 |
++| HUD scale / pos X / pos X2 (.rdata) | 0x79AC10 / 0x797D50 / 0x797D58 | +8 each |
++
++The default profile is kept. Select this one with `NFSU2_EXE_BUILD=8f6a9ae2`.
++
++## Build (Linux, or Ubuntu under WSL2)
++1. Packages: `sudo apt install git python3-pip openjdk-17-jdk glslang-tools spirv-tools unzip`
++   and `pip install capstone pefile` (add `--break-system-packages` if pip asks).
++2. Android SDK command-line tools, then:
++   `sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools" "ndk;28.2.13676358" "cmake;3.30.5"`
++3. `export ANDROID_HOME=/path/to/android-sdk`
++4. From the repository root: `scripts/build_custom.sh /path/to/SPEED2.EXE armeabi-v7a`
++   (`arm64-v8a` builds the 64-bit APK.)
++
++The APK is `android/app/build/outputs/apk/debug/app-debug.apk`. The native build
++compiles about 9 million generated lines; allow plenty of RAM (not measured).
++
++## Install and test
++- `adb install app-debug.apk`. Package `com.nfsu2.androidevolved.custom`.
++- Copy your game folder to internal storage as `nfsu2/`, with this SPEED2.EXE.
++- Check in order: launcher shows SPEED2.EXE as OK, game boots, intro video, menu,
++  race, HUD position, resolution options.
++- On failure: "Report a problem" > Save ZIP. Reports opened on GitHub go to the
++  upstream project, which does not know this build.
++
++## Custom-build behaviour
++- The launcher compares the SHA-256 and keeps PLAY disabled on a mismatch.
++- Update check, release notes and the "64-bit version" prompt are off.
++- "Español" stays in the game-language list: it is that language's own name.
++  Game language now defaults to English UK.
++- File names such as `LEEME.txt` are unchanged.
++
++## Verified
++- Catalog 27,761 functions; lift 0 failures; 29/29 hook sites inside basic blocks.
++- x86-64 harness (Android log stubbed, audio pause code excluded): PE loads, CRT runs,
++  resolution selector passes, stops at `Direct3DCreate9` (no GPU).
++- ARMv7 (GNU cross compiler, glibc): syntax/type check of lifted code, compile of
++  `widescreen.c` and `overrides.c`. This is not an NDK build.
++- Java: parses; against API 23 `android.jar`, same errors before and after (newer APIs).
++- `build_custom.sh --prepare-only` from a clean copy.
++
++## Not verified
++- NDK/Gradle build, APK contents, installation, anything on a device.
++- Rendering, audio, gameplay and widescreen HUD with this executable.
++- The Windows host build with this profile.
++- `tests/android_runtime` in the repository does not build as shipped
++  (missing includes and `widescreen.c`); not fixed here.
+diff --git a/scripts/build_custom.sh b/scripts/build_custom.sh
+new file mode 100755
+index 0000000..99129f4
+--- /dev/null
++++ b/scripts/build_custom.sh
+@@ -0,0 +1,42 @@
++#!/usr/bin/env bash
++# Build the APK for the SPEED2.EXE 8F6A9AE2 profile (Linux or WSL2).
++#   scripts/build_custom.sh /path/to/SPEED2.EXE [armeabi-v7a|arm64-v8a] [--prepare-only]
++set -euo pipefail
++exe=$(realpath "$1"); abi=${2:-armeabi-v7a}
++root=$(cd "$(dirname "$0")/.." && pwd); cd "$root"
++export NFSU2_EXE_BUILD=8f6a9ae2 PCRECOMP="$root/../pcrecomp"
++want=8f6a9ae2c4cfa01181d2fd755d99c6f4b7103f60273908ea1de1e719dfe2a297
++got=$(sha256sum "$exe" | cut -d' ' -f1)
++[ "$got" = "$want" ] || { echo "SPEED2.EXE SHA-256 is $got, this profile needs $want" >&2; exit 1; }
++for tool in git python3 glslangValidator spirv-val; do
++    command -v $tool >/dev/null || { echo "Missing tool: $tool" >&2; exit 1; }
++done
++python3 -c 'import capstone, pefile' || { echo "pip install capstone pefile" >&2; exit 1; }
++
++if [ ! -d "$PCRECOMP" ]; then
++    git clone https://github.com/sp00nznet/pcrecomp.git "$PCRECOMP"
++    git -C "$PCRECOMP" checkout -q 35548b8
++    git -C "$PCRECOMP" -c user.name=build -c user.email=build@localhost am "$root"/patches/pcrecomp/*.patch
++fi
++mkdir -p work
++python3 scripts/normalize_exe.py "$exe" work/SPEED2.analysis.exe
++python3 "$PCRECOMP/tools/cpp/vtable_scan.py" work/SPEED2.analysis.exe --seeds work/vtable_seeds.json
++python3 "$PCRECOMP/tools/cpp/rtti.py" work/SPEED2.analysis.exe --seeds work/rtti_seeds.json
++python3 scripts/merge_seeds.py work/seeds_all.json work/vtable_seeds.json work/rtti_seeds.json
++python3 scripts/run_lift.py catalog work/SPEED2.analysis.exe work/seeds_all.json work/catalog.json
++python3 scripts/run_lift.py lift work/SPEED2.analysis.exe work/catalog.json src/recomp/gen
++
++dxvk="$root/../reference/dxvk-native"
++[ -d "$dxvk" ] || git clone --branch native-1.9.2b https://github.com/Joshua-Ashton/dxvk-native.git "$dxvk"
++python3 ports/dxvk_android/prepare.py "$dxvk" build/dxvk-source
++python3 ports/dxvk_android/shaders.py build/dxvk-source
++[ "${3:-}" = "--prepare-only" ] && { echo "Sources ready."; exit 0; }
++
++: "${ANDROID_HOME:?set ANDROID_HOME to your Android SDK}"
++[ "$abi" = arm64-v8a ] && git submodule update --init --recursive
++(cd android && bash ./gradlew clean assembleDebug -PnfsAbi="$abi" -PnfsExeBuild=$NFSU2_EXE_BUILD)
++apk=android/app/build/outputs/apk/debug/app-debug.apk
++echo "APK: $root/$apk"
++echo "Native libraries inside:"; unzip -Z1 "$apk" 'lib/*'
++if unzip -Z1 "$apk" 'lib/*' | grep -qv "^lib/$abi/"; then echo "ERROR: unexpected ABI" >&2; exit 1; fi
++unzip -Z1 "$apk" 'lib/*' | grep -q "^lib/$abi/libnfsu2_android.so$" || { echo "ERROR: game library missing" >&2; exit 1; }
+diff --git a/scripts/merge_seeds.py b/scripts/merge_seeds.py
+new file mode 100644
+index 0000000..12e7ba0
+--- /dev/null
++++ b/scripts/merge_seeds.py
+@@ -0,0 +1,14 @@
++#!/usr/bin/env python3
++"""merge_seeds.py <out.json> <seeds.json>...  Union of pcrecomp seed files."""
++import json, sys
++
++seeds = set()
++for name in sys.argv[2:]:
++    data = json.load(open(name))
++    if isinstance(data, dict):
++        data = data.get("seeds", data.get("functions", []))
++    for entry in data:
++        value = entry.get("address") if isinstance(entry, dict) else entry
++        seeds.add(int(value, 0) if isinstance(value, str) else value)
++json.dump(sorted(seeds), open(sys.argv[1], "w"))
++print(f"[*] {len(seeds)} seeds -> {sys.argv[1]}")
+diff --git a/scripts/run_lift.py b/scripts/run_lift.py
+index 4ee34c5..95ae27b 100644
+--- a/scripts/run_lift.py
++++ b/scripts/run_lift.py
+@@ -111,11 +111,18 @@ def cmd_lift(exe, catalog, outdir, split=400, names_path=None, prefix=""):
+     # NFSU2_EXE_BUILD selects one, the documented build uses hooks.txt.
+     build = os.environ.get("NFSU2_EXE_BUILD", "")
+     hooks = read_va_list(os.path.join(cfg, f"hooks-{build}.txt" if build else "hooks.txt"))
++    if build == "8f6a9ae2":
++        import hashlib
++        if hashlib.sha256(pe.sections[0].get_data()).hexdigest() != "40774a56c5c678162a800822c15da4f4de95c31b48861a28f47f1eecfcf7aba3":
++            sys.exit("NFSU2_EXE_BUILD=8f6a9ae2: this executable's .text does not match that build")
+     md = Cs(CS_ARCH_X86, CS_MODE_32)
+     md.detail = True
+     lifter = Lifter(iat_map=iat, func_names={}, lifted=lifted, precise_carry=True,
+                     hook_sites=set(hooks))
+     os.makedirs(outdir, exist_ok=True)
++    if not prefix:  # read by the Android CMake build
++        with open(os.path.join(outdir, "lift_build.txt"), "w", newline="\n") as fh:
++            fh.write(build + "\n")
+     for fn in os.listdir(outdir):
+         if fn.startswith(prefix + "recomp_") and fn.endswith((".c", ".h")):
+             os.remove(os.path.join(outdir, fn))
+diff --git a/src/runtime/nfs_exe_build.h b/src/runtime/nfs_exe_build.h
+new file mode 100644
+index 0000000..fb16bd5
+--- /dev/null
++++ b/src/runtime/nfs_exe_build.h
+@@ -0,0 +1,24 @@
++/* Addresses that differ between SPEED2.EXE builds. Default = README "Tested Game
++ * Build". f4bb0d99 keeps the previous behaviour (only its hook table and
++ * NFS_HUD_SCALE_X differ). */
++#pragma once
++
++#if defined(NFSU2_EXE_8F6A9AE2)
++#define NFS_EXE_FILE_SIZE      4788224
++#define NFS_EXE_SIZE_OF_IMAGE  0x00530000u  /* header says 0x52FC18 */
++#define NFS_RES_SELECTOR_VA    0x005BF620u
++#define NFS_HUD_SCALE_X        0x0079AC18u
++#define NFS_HUD_POS_X          0x00797D58u
++#define NFS_HUD_POS_X2         0x00797D60u
++#else
++#define NFS_EXE_FILE_SIZE      4800512
++#define NFS_EXE_SIZE_OF_IMAGE  0x00532000u
++#define NFS_RES_SELECTOR_VA    0x005BF610u
++#if defined(NFSU2_EXE_F4BB0D99)
++#define NFS_HUD_SCALE_X        0x0079AC0Cu
++#else
++#define NFS_HUD_SCALE_X        0x0079AC10u
++#endif
++#define NFS_HUD_POS_X          0x00797D50u
++#define NFS_HUD_POS_X2         0x00797D58u
++#endif
+diff --git a/src/runtime/widescreen.c b/src/runtime/widescreen.c
+index 61d6b9c..70d3c4c 100644
+--- a/src/runtime/widescreen.c
++++ b/src/runtime/widescreen.c
+@@ -17,6 +17,7 @@
+  */
+ #include "recomp_types.h"
+ #include "nfs_widescreen.h"
++#include "nfs_exe_build.h"
+ #include <math.h>
+ #include <stdlib.h>
+ #include <stdio.h>
+@@ -90,17 +91,14 @@ static void adjust_mem_pair(uint32_t vx, uint32_t vy) {
+  * (R36S port, PR #683), whose code sits at other addresses. */
+ enum { HUD_A0, HUD_74A, HUD_84, HUD_94, HUD_74B, HUD_1A0, HUD_GLOBAL, MIRROR_R1, MIRROR_L1, MIRROR_L2, MIRROR_R2, BORDER_38, BORDER_48, BORDER_2C, BORDER_3C, RADAR_W30, RADAR_W40, RADAR_H44, RADAR_H54, HUD_HOOK, BLIPS_HOOK, HUD_HOOK2, STOP_SIGN, FMV_QUAD, FOV_SCALE, FOV_CONST1, FOV_CONST2, FOV_CONST3, FRAME_TIME, SITE_COUNT };
+ static const uint32_t k_sites[SITE_COUNT] = {
+-#if defined(NFSU2_EXE_F4BB0D99)
++#if defined(NFSU2_EXE_8F6A9AE2)
++    0x0051B3CFu, 0x005368DCu, 0x00536AADu, 0x00536CDDu, 0x00537025u, 0x0050B4F9u, 0x0048B644u, 0x005CC10Du, 0x005CC11Du, 0x005CC12Du, 0x005CC13Du, 0x005CBF09u, 0x005CBF19u, 0x005CBE9Du, 0x005CBEB5u, 0x005C727Eu, 0x005C728Eu, 0x005C7296u, 0x005C72A6u, 0x0051B198u, 0x0051D665u, 0x004C6759u, 0x0050516Fu, 0x00536A42u, 0x005C7F74u, 0x005C7FFEu, 0x005C8010u, 0x005C8035u, 0x005D2C22u,
++#elif defined(NFSU2_EXE_F4BB0D99)
+     0x0051B05Fu, 0x0053655Cu, 0x0053672Du, 0x0053695Du, 0x00536CA5u, 0x0050B099u, 0x0048B5D4u, 0x005CBDCDu, 0x005CBDDDu, 0x005CBDEDu, 0x005CBDFDu, 0x005CBBC9u, 0x005CBBD9u, 0x005CBB5Du, 0x005CBB75u, 0x005C6F3Eu, 0x005C6F4Eu, 0x005C6F56u, 0x005C6F66u, 0x0051AE28u, 0x0051D2E5u, 0x004C6589u, 0x00504D5Fu, 0x005366C2u, 0x005C7C34u, 0x005C7CBEu, 0x005C7CD0u, 0x005C7CF5u, 0x005D2962u,
+ #else
+     0x0051B3CFu, 0x005368CCu, 0x00536A9Du, 0x00536CCDu, 0x00537015u, 0x0050B4F9u, 0x0048B644u, 0x005CC0FDu, 0x005CC10Du, 0x005CC11Du, 0x005CC12Du, 0x005CBEF9u, 0x005CBF09u, 0x005CBE8Du, 0x005CBEA5u, 0x005C726Eu, 0x005C727Eu, 0x005C7286u, 0x005C7296u, 0x0051B198u, 0x0051D655u, 0x004C6759u, 0x0050516Fu, 0x00536A32u, 0x005C7F64u, 0x005C7FEEu, 0x005C8000u, 0x005C8025u, 0x005D2C12u,
+ #endif
+ };
+-#if defined(NFSU2_EXE_F4BB0D99)
+-#define HUD_SCALE_X 0x0079AC0Cu
+-#else
+-#define HUD_SCALE_X 0x0079AC10u
+-#endif
+ void nfs_widescreen_init(const char* game_root) {
+     char path[1024];
+     snprintf(path, sizeof path, "%s/scripts/NFSUnderground2.WidescreenFix.dat", game_root);
+@@ -119,9 +117,9 @@ void nfs_widescreen_set_resolution(unsigned width, unsigned height) {
+     s_hud_pos_x = 640.0f / (640.0f * hud_scale_x);
+     /* HudAspectRatioConstraint = Auto: -CalculateWidescreenOffset(W, H, 640, 480). */
+     s_hud_offset = -((640.0f / 2.0f) - (480.0f / 2.0f) * s_aspect);
+-    wrf(HUD_SCALE_X, hud_scale_x);              /* fld [fHudScaleX] */
+-    wrf(0x00797D50u, s_hud_pos_x);              /* fsub [fHudPosX] */
+-    wrf(0x00797D58u, s_hud_pos_x * 2.0f);       /* fmul [fHudPosX_x2] */
++    wrf(NFS_HUD_SCALE_X, hud_scale_x);              /* fld [fHudScaleX] */
++    wrf(NFS_HUD_POS_X, s_hud_pos_x);              /* fsub [fHudPosX] */
++    wrf(NFS_HUD_POS_X2, s_hud_pos_x * 2.0f);       /* fmul [fHudPosX_x2] */
+     /* Dyno result graph origin (float[2]). */
+     wrf(0x007FA3C0u, 79.0f + ((480.0f * s_aspect) - 640.0f) / 2.0f);
+     wrf(0x007FA3C4u, 60.0f);
+diff --git a/tests/android_runtime/main.cpp b/tests/android_runtime/main.cpp
+index aa0e432..8b3301e 100644
+--- a/tests/android_runtime/main.cpp
++++ b/tests/android_runtime/main.cpp
+@@ -6,6 +6,6 @@ int main(int argc,char** argv) {
+     std::puts(status.c_str());
+     // Initial bring-up must execute the real CRT and reach a named HLE
+     // boundary, not fail PE parsing, memory/copy checks or dispatch.
+-    return status.find("HLE pendiente:")!=std::string::npos ||
++    return status.find("HLE pending:")!=std::string::npos ||
+         status.find("D3D9 CreateDevice requires Android surface")!=std::string::npos ? 0 : 1;
+ }
+-- 
+2.43.0
+
